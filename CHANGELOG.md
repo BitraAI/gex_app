@@ -73,3 +73,41 @@
 - Updated architecture documentation in README.md to include chart_component.py and its role in rendering custom indicators
 - Updated CANDLESTICS.md with comprehensive indicator descriptions and Exponential Envelopes formula
 - Updated FLOW.md to reference chart_component.py in the file reference section
+
+### Added
+- **Upside Probability** column to Order Flow grid: confidence metric from Kronos Monte Carlo forecast
+- **Volatility Amplification** column to Order Flow grid: probability that predicted volatility exceeds historical volatility
+- **Manual Kronos Forecast Refresh** button in Order Flow grid: users can manually trigger forecast updates
+- **Default Forecast Summary** fallback mechanism: ensures values display when forecast is None
+- **Default index reset** in `_update_kronos_forecast()` to fix forecast generation errors
+- **Updated documentation** in FLOW.md for Upside Probability, Volatility Amplification, and manual refresh functionality
+
+### Fixed
+- **Forecast generation error** in `flow.py:785`: added `.reset_index(drop=True)` to fix "single positional indexer is out-of-bounds" error
+- **Upside Probability and Volatility Amplification display** now working with actual forecast values (54.3% and 100.0% for SPY test)
+- **Monte Carlo forecast parameters**: 5 independent sample paths, 120-step prediction (30 minutes), 240-bar lookback (2 hours), 5-minute timeframe
+- **Manual refresh button** now properly calling `_update_kronos_forecast()` function
+
+### Changed
+- **Removed columns** from Order Flow grid: "Kronos Forecast", "Net Flow", "Flow Ratio" (replaced with Upside Probability and Volatility Amplification)
+- **Kronos forecast update frequency**: now 5 minutes (previously hourly) during market hours
+- **Historical data source**: 5m parquet files for Kronos forecast (primary), with 1m and 1d fallback
+- **Forecast parameters**: prediction length 120 bars, sample count 5, temperature 1.0, top_p 0.9
+- **Order Flow Grid docstring** updated to reflect manual refresh button and new columns
+- **_update_kronos_forecast() docstring** updated with forecast parameters and data sources
+
+### Fixed
+- **Per-ticker forecast display**: All symbols now show their own Upside Probability and Volatility Amplification values instead of the same values for all tickers
+- **Forecast cache structure**: Updated to use `session_state['kronos_forecasts_cache'][ticker]` to store per-ticker forecasts
+- **Grid forecast reading**: Updated to read forecast from cache per ticker instead of single global forecast
+- **Monte Carlo sampling**: Now generates 5 independent sample paths for each ticker (previously only 1)
+
+### Fixed
+- **Manual refresh button**: Now checks if Kronos forecast is enabled in session state before calling update
+- **Forecast logging**: Updated to log from `forecast_summary` instead of `forecast_conf` to avoid missing data
+- **Grid forecast debugging**: Added detailed logging to track cache keys and forecast summary values for each ticker
+
+### Changed
+- **Manual refresh button**: Now allows refresh anytime (not just during market hours), shows error if Kronos forecast is disabled
+- **Auto-update scheduling**: Removed auto-update from schedule loop; forecast now only updates automatically when `is_market_open()` is true and interval elapsed
+- **After-hours handling**: Added logging when forecasts are updated outside market hours

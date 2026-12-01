@@ -10,6 +10,7 @@ import pandas as pd
 from schwab.streaming import StreamClient
 
 from scripts._constants import MAX_BAR_ROWS
+from scripts._utils import infer_trade_direction
 
 
 class StreamingService:
@@ -187,38 +188,10 @@ class StreamingService:
         self._last_direction = direction
 
     def _infer_dir(self, price: float) -> str:
-        if self._bid_price is not None and self._ask_price is not None:
-            spread = self._ask_price - self._bid_price
-            if spread > 0:
-                mid = (self._ask_price + self._bid_price) / 2
-                if price > mid:
-                    return "buy"
-                elif price < mid:
-                    return "sell"
-                else:
-                    # Price = mid: use Lee-Ready logic
-                    if self._prev_price is not None:
-                        if price > self._prev_price:
-                            return "buy"
-                        elif price < self._prev_price:
-                            return "sell"
-                        else:
-                            # Price = prev_price: use last direction
-                            return self._last_direction
-                    return ""
-        
-        # Lee-Ready classification using tick rule
-        # If no bid/ask available, use price momentum
-        if self._prev_price is not None:
-            if price > self._prev_price:
-                return "buy"
-            elif price < self._prev_price:
-                return "sell"
-            else:
-                # Price = prev_price: use last direction
-                return self._last_direction
-        
-        return ""
+        return infer_trade_direction(
+            price, self._bid_price, self._ask_price,
+            self._prev_price, self._last_direction,
+        )
 
     async def _stream(self):
         # Close stale httpx connections that may carry async primitives

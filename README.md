@@ -6,6 +6,7 @@ Built with Streamlit, Plotly, NumPy, and the Schwab API.
 
 ## Features
 
+- **Kronos Monte Carlo Price Prediction** — AI-powered price movement forecasts using Kronos-base model with ATR-normalized volatility metrics
 - **Real-time Option Chain Data** — Fetches live options data via the Schwab API. For index symbols (`$SPX`, `$RUT`, `$NDX`), the ETF proxy chain (`SPY`, `IWM`, `QQQ`) is automatically fetched as a fallback: when the index chain returns zero gamma or open interest (common with Schwab's index data), delta-matched values from the ETF chain backfill the missing fields so GEX calculations remain meaningful. Per-ticker expirations are managed independently, so non-primary tickers subscribe to the correct option contracts.
 - **Candlestick Charts** — Interactive OHLCV charts with SMA/EMA overlays, Trend, Volume (buy/sell pressure with streaming delta), Volume Profile (VPVR — client-side per-bar volume binned at each visible price level with buy/sell split, POC highlighted, recomputes on every pan/zoom), VWAP (session-reset line, anchored at each 09:30 ET boundary), Andean Oscillator, Exponential Envelopes, Andean Squeeze, and EMA 50 indicators. Live ticks from the equity WebSocket are merged into the current bar every second (see `CANDLESTICS.md`). The **Order Flow** tab shows the real-time ATM option flow with per-ticker expirations, delta-weighted Net Flow, L2 Liquidity Flow, Absorption, and Pin Score metrics. Pin Score is calculated via `get_ticker_pin_score()` in `option_streaming_service.py` as simpler absorption metric (volume per $1 net displacement, ignoring path complexity).
 - **Candlestick Chart Interactions** — TradingView-style dual-axis pan and zoom:
@@ -17,15 +18,17 @@ Built with Streamlit, Plotly, NumPy, and the Schwab API.
 - **3 Calculations** — GEX (Gamma), VEX (Vanna), CEX (Charm) Exposure with unified GEX+VEX+CEX wall detection
 - **Arbitrage-Free SSVI Volatility Surface** — Fits a parametric (Raw SVI per-tenor → SSVI surface) smoothed IV surface for cleaner skew / IV estimates. Used for the SSVI model overlay on IV-by-Strike and ATM IV-by-Expiration charts, and `ssvi_skew` analytics.
 - **10 Interactive Charts:**
-  - GEX by Strike (bar chart with Call/Put Wall, Gamma Flip overlays)
-  - GEX by Expiration (stacked bar by expiration cycle, expandable via slider)
-  - 3D Gamma Surface (strike × expiration × GEX, expandable via slider)
+   - GEX by Strike (bar chart with Call/Put Wall, Gamma Flip overlays)
+   - GEX by Expiration (stacked bar by expiration cycle, expandable via slider)
+   - 3D Gamma Surface (strike × expiration × GEX, expandable via slider)
    - Dealer Curve (cumulative GEX/VEX/CEX across strikes, with Spot/Call Wall/Put Wall/Gamma Flip markers in GEX mode, VEX Magnet/Repellent markers in VEX mode, CEX-specific walls in CEX mode)
-  - OI/Vol by Strike (grouped bars, toggle OI or Volume)
-    - IV by Expiration (bar chart, toggle ATM IV / VRP — ATM IV colored by IV magnitude with RV horizontal line; VRP colored by ±10pp buckets with a Buy Premium → Sell Premium legend)
-    - IV by Strike (bar chart, toggle IV / IV Richness (pp) — IV with SSVI fitted smile overlay and Spot/ATM marker; IV Richness (pp) colored by ±5pp buckets with a Cheap → Expensive legend)
-  - Heatmaps + Vol Surface (strike × expiration grid, toggle OI/Volume/VRP, expandable via slider, x-axis locked)
-  - Strategy Signals (automated trade recommendations from the option chain)
+   - OI/Vol by Strike (grouped bars, toggle OI or Volume)
+   - IV by Expiration (bar chart, toggle ATM IV / VRP — ATM IV colored by IV magnitude with RV horizontal line; VRP colored by ±10pp buckets with a Buy Premium → Sell Premium legend)
+   - IV by Strike (bar chart, toggle IV / IV Richness (pp) — IV with SSVI fitted smile overlay and Spot/ATM marker; IV Richness (pp) colored by ±5pp buckets with a Cheap → Expensive legend)
+   - Heatmaps + Vol Surface (strike × expiration grid, toggle OI/Volume/VRP, expandable via slider, x-axis locked)
+   - Strategy Signals (automated trade recommendations from the option chain)
+- **Kronos Price Prediction** — Monte Carlo forecasting with 20-hour historical lookback (240 bars of 5-minute data) using Kronos-base model
+- **ATR Volatility Normalization** — Normalizes price movements by Average True Range (ATR) for volatility-adjusted predictions: `NormalizedMove = (P_forecast - P_current) / ATR(14)`
 - **Analytics Panel:**
    - Call Wall (highest call GEX above spot), Put Wall (highest put GEX below spot)
   - Gamma Flip (cumulative net GEX zero-crossing with 1% threshold), Max Pain
@@ -234,7 +237,7 @@ journalctl --user -u gex-app.service -f
 
 ## Usage
 
-1. Enter a ticker symbol (e.g., SPY, AAPL, TSLA, $SPX) in the sidebar
+ 1. Enter a ticker symbol (e.g., SPY, AAPL, TSLA, $SPX) in the sidebar
 2. Click **Refresh** to load the option chain (the app works best during regular US market trading hours)
 3. Explore the visualization tabs (Market Structure, Positioning, Volatility, Heatmaps, Trade Signals, Candlesticks, Order Flow) with GEX analytics. The **Candlesticks** tab is where live WebSocket streaming starts when you Refresh a ticker; open the **Order Flow** tab for real-time ATM option flow.
 4. Use the sidebar expiration selector to filter the Options Data table (charts use sliders to control expiration count)
@@ -246,6 +249,17 @@ journalctl --user -u gex-app.service -f
    - **Scroll the mouse wheel** to zoom the X-axis (bar spacing).
    - The Y zoom persists across the live 1-second streaming updates — drag it to where you want and the chart stays there.
   8. **Order Flow** — open the **Order Flow** tab to see the real-time ATM order-flow grid for every ticker in `ticker_history.json`. Columns: **Ticker**, **Spot** (live equity stream or REST pre-fetch), **ATM Strike**, **Expiration**, **Support** (Put Wall: strike below spot with highest put GEX), **Resistance** (Call Wall: strike above spot with highest call GEX), **Call Price** / **Put Price** (REST marks at wall strikes, ~2 s refresh; index symbols quote their own index-option root), **Trend** (`up`/`down`/`UP`/`DOWN`/`bullish`/`bearish`/`flat` — from L2 book-imbalance momentum over 60 s), **Book Imbalance** (L2 pressure, `[-1, 1]`), **Flow Speed** (first difference of book imbalance over 60 s), **Flow Acceleration** (second difference, split at time midpoint), **Absorption** (ATM vol per $1 spot path — heavy = price pinned), **Liquidity Flow** (net L2 depth change over 60 s, robust band-median diff), **Net Flow** — Rolling 60 s delta-weighted net: trailing-window change in the per-ticker delta-weighted net option volume. Older flow ages out after a minute — no session carry-over. **Pin Score** — Absorption-based score indicating how likely spot is to be pinned at the current level (0–1 scale). High pin score (≥0.7) suggests strong absorption and potential price stickiness. **Buy/Sell** (session-cumulative executed flow split by aggressor side). Spot cell background turns green/red on wall breaks or reversals. Index symbols (`$SPX`/`$RUT`/`$NDX`) stream via their ETF proxy at proxy strikes. Ticker flows use normalized display symbols (uppercase, no "$") as keys so lookups stay consistent. Streaming starts when you Refresh a ticker on the main page.
+  9. **Kronos Settings** — In the sidebar, you'll find a **Kronos Forecast** section with an **Enable Kronos Forecast** checkbox (default: enabled). When enabled, the app automatically generates 5-minute Monte Carlo price predictions using Kronos-base model with ATR normalization. After-hours manual refresh works with this setting. If disabled, forecast updates are skipped.
+  10. **Kronos Price Prediction** — Run Monte Carlo forecasts for 5-minute bars with configurable parameters:
+      ```bash
+      python scripts/run_prediction.py --parquet data/your_data.parquet --output prediction_results.json
+      ```
+      - Model: Kronos-base (quantum-inspired time-series forecasting)
+      - Historical Lookback: 240 bars (20 hours of 5-minute data)
+      - Prediction Length: 6 bars (30 minutes forecast)
+      - Monte Carlo: Multiple samples with temperature sampling for uncertainty quantification
+      - ATR Normalization: `NormalizedMove = (P_forecast - P_current) / ATR(14)` for volatility-adjusted predictions
+      - Output includes confidence levels, predicted price ranges, and normalized movements
 
 ## Architecture
 
@@ -272,8 +286,10 @@ gex_app/
 │   ├── news_service.py                # RSS news fetching + sentiment tagging
 │   ├── option_streaming_service.py    # Schwab WebSocket options streaming (LEVELONE_OPTIONS for ATM call/put, per-ticker expiration, 1s aggregation with buy/sell split and delta-weighted Net Flow, Pin Score, raw flow metrics — shares the equity StreamClient)
 │   ├── streaming_service.py           # Schwab WebSocket streaming (Level 1 + Level 2 options books, O(1) list-based bar accumulator converted to DataFrame on demand)
-│   ├── signals.py                      # Strategy signals engine (scoring, recommendations, bias)
-│   └── svi.py                          # SSVI volatility surface (Raw SVI + SSVI surface calibration)
+ │   ├── signals.py                      # Strategy signals engine (scoring, recommendations, bias)
+ │   ├── kronos_price_predictor.py      # Kronos Monte Carlo price forecasting with ATR normalization
+ │   ├── run_prediction.py              # Prediction execution script with configurable parameters
+ │   └── svi.py                          # SSVI volatility surface (Raw SVI + SSVI surface calibration)
 ├── config.toml                         # Schwab credentials and settings (NOT committed — see .gitignore)
 ├── requirements.txt                   # Python dependencies
 ├── pyproject.toml                       # Exposes scripts/email_service.py as top-level `email_service` on `pip install -e .` + pytest config (pythonpath=., testpaths=tests)
@@ -371,6 +387,79 @@ Where:
 - **Call Wall** — Strike above spot with highest call GEX (weighted average of top 3 by GEX magnitude, displayed in $XM format). VEX and CEX tracked separately as confirmation metrics.
 - **Put Wall** — Strike below spot with highest put GEX (weighted average of top 3 by GEX magnitude, displayed in $XM format). VEX and CEX tracked separately as confirmation metrics.
 - **Wall Strength** — Sum of top 3 call/put GEX (displayed in $XM format). VEX/CEX contributions show each Greek's relative contribution at the wall (not combined, since they have different units).
+
+## Kronos Price Prediction
+
+The Kronos Monte Carlo Price Prediction system provides AI-powered price movement forecasts using the Kronos-base model with volatility-adjusted metrics:
+
+### Features
+
+- **Monte Carlo Forecasting** — Generates multiple price trajectory samples to quantify prediction uncertainty
+- **ATR Normalization** — Adjusts predictions by Average True Range (ATR) for volatility-adjusted analysis
+- **Configurable Timeframes** — 5-minute bar predictions with 20-hour historical lookback (240 bars) and 30-minute forecasts (6 bars)
+- **Quantum-Inspired Model** — Uses Kronos-base (quantum-inspired time-series forecasting) on CUDA:0
+- **Real-time Integration** — Can run continuously on every completed bar
+
+### Model Parameters
+
+```python
+model = "kronos-base"
+device = "cuda:0"
+timeframe = "5min"
+lookback_bars = 240  # 20 hours
+forecast_bars = 6     # 30 minutes
+```
+
+### Prediction Output
+
+Each prediction includes:
+- **Current Price** — Latest closing price from historical data
+- **Predicted Price** — Mean of Monte Carlo forecast samples
+- **Confidence** — Probability score from model uncertainty estimation
+- **ATR(14)** — Average True Range for volatility normalization
+- **Normalized Move** — `NormalizedMove = (P_forecast - P_current) / ATR(14)` (ATR-adjusted price movement)
+- **Price Range** — Min/max values across Monte Carlo samples
+- **Prediction Timestamp** — Time of forecast generation
+
+### Usage
+
+Run predictions on parquet OHLCV data:
+
+```bash
+python scripts/run_prediction.py \
+  --parquet data/your_data.parquet \
+  --output prediction_results.json
+```
+
+Or use the standalone predictor:
+
+```bash
+python scripts/kronos_price_predictor.py \
+  --parquet_path data/your_data.parquet \
+  --output_path prediction_results.json \
+  --model_name kronos-base \
+  --device cuda:0 \
+  --timeframe 5min \
+  --lookback_bars 240 \
+  --forecast_bars 6 \
+  --monte_carlo_samples 5 \
+  --temperature 1.0 \
+  --top_p 0.9
+```
+
+### Files
+
+- `scripts/kronos_price_predictor.py` — Main prediction script with model loading, ATR calculation, and Monte Carlo forecasting
+- `scripts/run_prediction.py` — User-friendly execution script with parameter configuration
+- `prediction_results.json` — Output file containing prediction results with ATR and normalized metrics
+
+### Key Metrics
+
+- **ATR(14)** — Normalized price movements are expressed in units of ATR for volatility comparison
+- **Normalized Move > 1** — Indicates forecasted move exceeds typical volatility range
+- **Confidence > 0.5** — Higher confidence suggests more reliable predictions
+- **Monte Carlo Sample Count** — Number of trajectory samples (default: 5) for uncertainty quantification
+- **Temperature & Top-P** — Sampling parameters controlling exploration vs. deterministic behavior
 - **Gamma Flip** — Strike where cumulative net GEX crosses zero gamma level. Requires cumulative magnitude > 1% of total absolute GEX before registering a cross, filtering out noise from small near-zero fluctuations. 
     Above this line: Dealer flows stabilize the market (lower volatility).
     Below this line: Dealer flows destabilize the market (amplifying volatility).

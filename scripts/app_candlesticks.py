@@ -6,7 +6,7 @@ load-bearing (title row -> controls -> constant chart host -> payload ->
 caption); do not reorder.
 """
 import logging
-import math
+
 import time
 
 import pandas as pd
@@ -499,7 +499,7 @@ def render_candlesticks_frag():
             # dtype=object keeps ints as ints and None as None (a plain list
             # assignment would coerce None -> NaN and int -> float).
             _payload[ac] = pd.Series(
-                [int(v) if (v == v and math.isfinite(v)) else None for v in _num],
+                [int(v) if (isinstance(v, (int, float)) and v == v) else None for v in _num],
                 index=_payload.index, dtype=object,
             )
         candles_payload = _payload.to_dict("records")
@@ -529,29 +529,6 @@ def render_candlesticks_frag():
             _cw = _analytics.get("call_wall")
         if _pw is None:
             _pw = _analytics.get("put_wall")
-
-        # Websocket streaming status — overlaid on the candlesticks chart.
-        # The equity StreamClient feeds the live candles, so its status is
-        # shown regardless of which indicators are selected.  We resolve a
-        # single status string + level here and hand it to render_chart() via
-        # the `status` parameter; an absolute-positioned badge inside the
-        # chart container draws it on top of the canvas.
-        _eq_svc = st.session_state.get("streaming_service")
-        _status = None
-        if _eq_svc is None:
-            _status = {"text": "Stream not initialized", "level": "warning"}
-        elif not _eq_svc.is_running:
-            _status = {"text": f"Starting {stream_symbol} stream...", "level": "info"}
-        elif _eq_svc.is_connected and _eq_svc.has_data:
-            _status = {"text": f"Receiving {stream_symbol} ticks · {_eq_svc.ticks_received}", "level": "success"}
-        elif _eq_svc.is_connected and not _eq_svc.has_data:
-            _status = {"text": f"Connected · waiting for {stream_symbol} trades...", "level": "info"}
-        elif not _eq_svc.is_connected:
-            _err = getattr(_eq_svc, "last_error", None)
-            _msg = "WebSocket disconnected"
-            if _err:
-                _msg += f": {_err}"
-            _status = {"text": _msg, "level": "warning"}
 
         # Persistent chart host (constant element): keeps the chart DOM alive
         # even on ticks without candle data, so it never "disappears".

@@ -1,3 +1,21 @@
+def convert_series_to_dict(series):
+    """Convert a pandas Series to a JSON-serializable dictionary."""
+    result = {}
+    for k, v in series.items():
+        # Convert timestamp to milliseconds for JSON serialization
+        if hasattr(k, 'to_datetime') or hasattr(k, 'tz_localize'):  # pandas Timestamp
+            # Convert to pandas Timestamp if it's not already
+            if not isinstance(k, pd.Timestamp):
+                k = pd.Timestamp(k)
+            # Convert to milliseconds
+            time_key = int(k.timestamp() * 1000)
+        elif hasattr(k, '__str__'):
+            time_key = str(k)
+        else:
+            time_key = k
+        result[time_key] = float(v) if not isinstance(v, (int, float)) else v
+    return result
+
 """Lightweight-charts rendered directly in the main Streamlit document.
 
 The chart lives in a *constant* ``st.html`` host element (with
@@ -15,6 +33,7 @@ bar of each series (structure unchanged) via ``series.update()``.
 import json
 import os
 import shutil
+import pandas as pd
 
 import streamlit as st
 
@@ -1086,8 +1105,45 @@ def build_init_data(
     call_wall: float | None = None,
     put_wall: float | None = None,
     last_close: float | None = None,
+    forecast_data: pd.DataFrame | None = None,
+    forecast_confidence: float | None = None,
+    forecast_color: str = "#00ff00",
+    forecast_type: str = "mean",
 ) -> dict:
     from scripts.charts import _get_est_offset, _sma, _ema, _half_trend, _andean_oscillator, _anchored_vwap, _squeeze_detector, _exponential_envelopes, INDICATORS
+    
+     # Handle forecast data conversion from list/dict to pandas DataFrame
+    if forecast_data is not None:
+        print(f"DEBUG: build_init_data received forecast_data type: {type(forecast_data)}, value: {forecast_data}")
+        if isinstance(forecast_data, (list, dict)):
+            # Convert list of Series or dict to pandas DataFrame
+            if isinstance(forecast_data, list) and len(forecast_data) >= 2:
+                # Handle list of Series (for confidence intervals)
+                try:
+                    forecast_data = pd.concat(forecast_data, axis=1)
+                    # Handle different number of items: 2 items (mean, upper) or 3 items (mean, lower, upper)
+                    if len(forecast_data.columns) == 2:
+                        forecast_data.columns = ["lower", "upper"]
+                    elif len(forecast_data.columns) == 3:
+                        forecast_data.columns = ["mean", "lower", "upper"]
+                    # If more than 3, keep default column names
+                except Exception:
+                    pass
+            elif isinstance(forecast_data, dict):
+                # Handle dict format (single sample forecast)
+                try:
+                    forecast_data = pd.DataFrame.from_dict(forecast_data, orient='index', columns=['price'])
+                except Exception:
+                    pass
+    
+    # Check CUDA availability for all chart processing
+    try:
+        import torch
+        if torch.cuda.is_available():
+            device = "cuda"
+            print(f"DEBUG: Using CUDA device: {torch.cuda.get_device_name(0)} for chart processing")
+    except ImportError:
+        print(f"DEBUG: PyTorch not available for CUDA check")
 
     try:
         et_offset = _get_est_offset()
@@ -1353,6 +1409,75 @@ def build_init_data(
         result["andean_series"] = andean_series
     if vp_vols is not None:
         result["vp_vols"] = vp_vols
+    print(f"DEBUG: Before forecast processing - forecast_data: {forecast_data}, forecast_type: {forecast_type}")
+    if forecast_data is not None:
+        print(f"DEBUG: Processing forecast_data in result calculation")
+        print(f"  forecast_type: {forecast_type}")
+        print(f"  forecast_data type: {type(forecast_data)}")
+        print(f"  forecast_data columns: {forecast_data.columns.tolist() if isinstance(forecast_data, pd.DataFrame) else 'N/A'}")
+        print(f"  forecast_data shape: {forecast_data.shape if isinstance(forecast_data, pd.DataFrame) else 'N/A'}")
+        
+        try:
+            if forecast_type == "confidence":
+                print(f"DEBUG: Handling CONFIDENCE type forecast")
+                print(f"DEBUG: forecast_data type: {type(forecast_data)}, is list: {isinstance(forecast_data, list)}")
+                if isinstance(forecast_data, pd.DataFrame):
+                    # Handle DataFrame format (from pd.concat)
+                    print(f"DEBUG: DataFrame forecast_data - columns: {forecast_data.columns.tolist()}")
+                    if len(forecast_data.columns) >= 2:
+                        # Extract lower and upper bounds
+                        lower_data = forecast_data.iloc[:, 0]
+                        upper_data = forecast_data.iloc[:, 1]
+                        print(f"DEBUG: Lower data type: {type(lower_data)}, Upper data type: {type(upper_data)}")
+                        
+                        if hasattr(lower_data, 'to_dict'):
+                            lower_data = convert_series_to_dict(lower_data)
+                        else:
+                            lower_data = {k: float(v) for k, v in lower_data.items()}
+                        
+                        if hasattr(upper_data, 'to_dict'):
+                            upper_data = convert_series_to_dict(upper_data)
+                        else:
+                            upper_data = {k: float(v) for k, v in upper_data.items()}
+                        
+                        print(f"DEBUG: Lower data length: {len(lower_data)}, Upper data length: {len(upper_data)}")
+                        print(f"DEBUG: First few upper data items: {list(upper_data.items())[:3]}")
+                    print(f"DEBUG: First few lower data items: {list(lower_data.items())[:3]}")
+                    # Convert timestamps to strings for JSON serialization
+                    result["series"].append({
+                        "type": "Line",
+                        "key": "forecast_upper",
+                        "data": [{"time": str(k) if hasattr(k, '__str__') else k, "value": float(v)} for k, v in upper_data.items()],
+                        "options": {"color": forecast_color, "lineWidth": 1, "lineStyle": 3, "lastValueVisible": False, "priceLineVisible": False}
+                    })
+                    result["series"].append({
+                        "type": "Line",
+                        "key": "forecast_lower",
+                        "data": [{"time": str(k) if hasattr(k, '__str__') else k, "value": float(v)} for k, v in lower_data.items()],
+                        "options": {"color": forecast_color, "lineWidth": 1, "lineStyle": 3, "lastValueVisible": False, "priceLineVisible": False}
+                    })
+                    print(f"DEBUG: Successfully added {len(result['series'])} forecast series")
+            else:
+                print(f"DEBUG: Handling MEAN type forecast")
+                # Handle single dictionary or DataFrame
+                if isinstance(forecast_data, pd.DataFrame):
+                    print(f"DEBUG: DataFrame forecast_data, extracting first column")
+                    if len(forecast_data.columns) > 0:
+                        # Use convert_series_to_dict to properly convert timestamps to strings
+                        forecast_data = convert_series_to_dict(forecast_data.iloc[:, 0])
+                # Handle single dictionary
+                result["series"].append({
+                    "type": "Line",
+                    "key": "forecast_mean",
+                    "data": [{"time": k, "value": float(v)} for k, v in forecast_data.items()],
+                    "options": {"color": forecast_color, "lineWidth": 2, "lastValueVisible": False, "priceLineVisible": False}
+                })
+        except Exception as e:
+            print(f"DEBUG: Error processing forecast data: {e}")
+            import traceback
+            traceback.print_exc()
+    else:
+        print(f"DEBUG: forecast_data is None")
     return result
 
 
@@ -1365,12 +1490,31 @@ def render_chart_host():
     st.html(get_host_html(), unsafe_allow_javascript=True, width="stretch")
 
 
-def render_chart(candles, indicators=None, call_wall=None, put_wall=None, last_close=None, status=None, symbol="SPY"):
+def render_chart(candles, indicators=None, call_wall=None, put_wall=None, last_close=None, status=None, symbol="SPY", forecast_data=None, forecast_confidence=None, forecast_color="#00ff00", forecast_type="mean"):
+    print(f"DEBUG: render_chart called - symbol: {symbol}, forecast_type: {forecast_type}, forecast_data: {forecast_data}, type: {type(forecast_data)}")
+    print(f"DEBUG: render_chart called - forecast_confidence: {forecast_confidence}, forecast_color: {forecast_color}")
+    print(f"DEBUG: render_chart called - candles_payload length: {len(candles) if candles else 0}")
     main_height = 420
     vol_height = 100 if (indicators and "Volume" in indicators) else 0
     osc_height = 100 if (indicators and "Andean Squeeze" in indicators) else 0
 
-    init_data = build_init_data(candles, indicators, call_wall, put_wall, last_close=last_close)
+    # Check GPU status for chart rendering
+    try:
+        import torch
+        if torch.cuda.is_available():
+            print(f"DEBUG: Using CUDA device: {torch.cuda.get_device_name(0)} for chart rendering")
+    except ImportError:
+        print(f"DEBUG: PyTorch not available for GPU check")
+
+    init_data = build_init_data(candles, indicators, call_wall, put_wall, last_close=last_close, forecast_data=forecast_data, forecast_confidence=forecast_confidence, forecast_color=forecast_color, forecast_type=forecast_type)
+    
+    # Debug: Check forecast in init_data
+    print(f"DEBUG: init_data has forecast series: {'forecast_mean' in str(init_data.get('series', []))}")
+    if 'series' in init_data:
+        print(f"DEBUG: Number of series: {len(init_data['series'])}")
+        for series in init_data['series'][:5]:  # First 5 series
+            print(f"  Series: {series.get('key', 'unknown')}, type: {series.get('type')}")
+    
     if status:
         init_data["status"] = status
     init_data["symbol"] = symbol
@@ -1394,6 +1538,7 @@ def render_chart(candles, indicators=None, call_wall=None, put_wall=None, last_c
         + ' && window.__cw_tick_' + _ROOT_ID + '(window.__cw_last_init_' + _ROOT_ID + ');</script>'
     )
     st.html(payload_html, unsafe_allow_javascript=True, width="stretch")
+    return init_data
 
 
 _HOST_JS_CACHE: str | None = None

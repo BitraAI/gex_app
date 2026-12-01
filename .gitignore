@@ -8,5 +8,6 @@
 # if you ever need DOMPurify/jsdom test tooling again: npm install.
 node_modules/
 __pycache__/
-*.pyc
 .venv
+kronos_model/*
+kronos_tokenizer/*

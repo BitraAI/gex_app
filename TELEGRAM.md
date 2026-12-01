@@ -71,24 +71,22 @@ Only two BUY signals are alerted. `generate_telegram_alerts()` evaluates them fo
 All of the following must be true:
 
 ```
-Put_Wall < Spot_Price < Put_Wall + (Strike_Spacing / 4)
-Spot_Price > VWAP
+Spot_Price < Put_Wall + (Strike_Spacing / 4)
 NET_GEX > 0
 ```
 
-Spot is inside the upper edge of the **Put Wall** support zone, above the session VWAP, and net Gamma Exposure is positive (demand-side bullish). Requires the Put Wall to be **STABLE**.
+Spot is below the upper edge of the **Put Wall** support zone and net Gamma Exposure is positive (demand-side bullish). Requires the Put Wall to be **STABLE**.
 
 ### BUY PUT
 
 All of the following must be true:
 
 ```
-Call_Wall > Spot_Price > Call_Wall - (Strike_Spacing / 4)
-Spot_Price < VWAP
+Spot_Price > Call_Wall - (Strike_Spacing / 4)
 NET_GEX < 0
 ```
 
-Spot is inside the lower edge of the **Call Wall** resistance zone, below the session VWAP, and net Gamma Exposure is negative (demand-side bearish). Requires the Call Wall to be **STABLE**.
+Spot is above the lower edge of the **Call Wall** resistance zone and net Gamma Exposure is negative (demand-side bearish). Requires the Call Wall to be **STABLE**.
 
 ### Stability gate
 

@@ -82,6 +82,38 @@ _WALL_RECOMPUTE_MIN_INTERVAL = 30.0    # sec — hard floor between wall refresh
 _WALL_RECOMPUTE_MAX_INTERVAL = 180.0   # sec — freshness floor in quiet markets
 _WALL_FULL_RECOMPUTE_INTERVAL = 300.0  # sec — full analytics refresh
 
+# Kronos forecast update cadence
+_KRONOS_UPDATE_INTERVAL = 300.0  # sec — update Kronos forecast every 5 minutes during market hours
+
+# Initialize Kronos forecast parameters
+if "kronos_params" not in st.session_state:
+    st.session_state["kronos_params"] = {
+        "pred_len": 6,
+        "sample_count": 5,
+        "temperature": 1.0,
+        "top_p": 0.9
+    }
+
+# Initialize session state with default values (will be overridden by app_views.py checkbox)
+if "kronos_enabled" not in st.session_state:
+    st.session_state["kronos_enabled"] = True
+
+if "kronos_forecast" not in st.session_state:
+    st.session_state["kronos_forecast"] = None
+
+if "kronos_forecast_summary" not in st.session_state:
+    st.session_state["kronos_forecast_summary"] = None
+
+if "_kronos_update_ts" not in st.session_state:
+    st.session_state["_kronos_update_ts"] = 0.0
+
+# Initialize Kronos forecaster if not exists
+if "kronos_forecaster" not in st.session_state:
+    logger.info("[Flow module] Initializing Kronos forecaster in session state")
+    from scripts.kronos_forecaster import KronosForecaster
+    st.session_state["kronos_forecaster"] = KronosForecaster()
+    logger.info("[Flow module] Kronos forecaster initialized successfully")
+
 
 async def _fetch_quotes_with_retry(client, symbols, max_retries=None):
     """Fetch quotes with retry for transient HTTP errors (ReadError, timeout, etc.)."""
@@ -145,6 +177,71 @@ def _new_ticker_flow_record(stream_symbol: str, expiration,
     }
 
 
+def _refresh_spots(all_tickers, atm_svc, push_equity_spot: bool = False,
+                   refresh_equity: bool = True) -> None:
+    """Refresh index-level and ETF-proxy spots via throttled REST quotes.
+
+    Single implementation shared by :func:`ensure_atm_streaming` and the
+    candlestick fragment.  Both paths use the same ``_idx_spot_fetch_ts``
+    and ``_spot_fetch_ts`` session-state gates so a 10 s window is never
+    double-fetched regardless of which path fires first.
+    """
+    if atm_svc is None:
+        return
+    s = st.session_state
+    now = _time_mod.time()
+
+    # Index quotes (SPX, RUT, NDX) — the sole source for index-level spots.
+    if now - s.get("_idx_spot_fetch_ts", 0.0) >= 10:
+        s["_idx_spot_fetch_ts"] = now
+        _idx_to_fetch = []
+        _idx_disp = {}
+        for _t in all_tickers:
+            _t_upper = _normalize_display_symbol(_t)
+            if _t_upper in INDEX_QUOTE_MAP:
+                _iq = INDEX_QUOTE_MAP[_t_upper]
+                _idx_to_fetch.append(_iq)
+                _idx_disp[_iq] = _t_upper
+        if _idx_to_fetch:
+            try:
+                idx_resp = run_async(_fetch_quotes_with_retry(s.client, _idx_to_fetch))
+                for _iq, _disp_upper in _idx_disp.items():
+                    qd = idx_resp.get(_iq, {}) or {}
+                    qd2 = qd.get("quote", {}) or qd.get(_iq, {})
+                    last = extract_quote_last(qd2)
+                    if last is not None:
+                        s.spot_cache[_disp_upper] = last
+                        atm_svc.set_ticker_spot(_disp_upper, last)
+            except Exception as e:
+                logger.warning("[_refresh_spots] index quote fetch failed: %s", e)
+
+    # ETF-proxy quotes: equity tickers take their spot from here; index
+    # tickers use the proxy price only for OCC strike selection.
+    if refresh_equity and now - s.get("_spot_fetch_ts", 0.0) >= 10:
+        s["_spot_fetch_ts"] = now
+        _stream_symbols = list(dict.fromkeys(
+            _get_stream_symbol(t) for t in all_tickers
+        ))
+        try:
+            quote_resp = run_async(fetch_quotes(s.client, _stream_symbols))
+            for disp_sym in all_tickers:
+                _disp_upper = _normalize_display_symbol(disp_sym)
+                _sym = STREAM_SYMBOL_MAP.get(_disp_upper, _disp_upper)
+                qd = quote_resp.get(_sym, {}) or {}
+                quote = qd.get("quote", {}) or qd.get(_sym, {})
+                last = extract_quote_last(quote)
+                if last is None:
+                    continue
+                if _disp_upper in INDEX_QUOTE_MAP:
+                    atm_svc.set_ticker_proxy_spot(_disp_upper, last)
+                else:
+                    s.spot_cache[_disp_upper] = last
+                    if push_equity_spot:
+                        atm_svc.set_ticker_spot(_disp_upper, last)
+        except Exception as e:
+            logger.warning("[_refresh_spots] spot pre-fetch failed: %s", e)
+
+
 def ensure_atm_streaming(stream_symbol: str):
     """Start the equity + ATM option streaming services for ``stream_symbol``
     and register the ATM option volume service (subscribing to the front
@@ -205,72 +302,20 @@ def ensure_atm_streaming(stream_symbol: str):
     if _current_sym and _current_sym not in _normalized:
         _all_tickers = list(_all_tickers) + [_current_sym]
 
-    # Index quotes (SPX, RUT, NDX) refreshed every ~10 s via direct REST
-    # API polling — the sole source for index-level spots.
-    # No fallback to ETF proxy quotes for index symbols.
-    if atm_svc:
-        _last_idx_fetch_ts = s.get("_idx_spot_fetch_ts", 0.0)
-        if _time_mod.time() - _last_idx_fetch_ts >= 10:
-            s["_idx_spot_fetch_ts"] = _time_mod.time()
-            _idx_to_fetch = []
-            _idx_disp = {}
-            for _t in _all_tickers:
-                _t_upper = _normalize_display_symbol(_t)
-                if _t_upper in INDEX_QUOTE_MAP:
-                    _iq = INDEX_QUOTE_MAP[_t_upper]
-                    _idx_to_fetch.append(_iq)
-                    _idx_disp[_iq] = _t_upper
-            if _idx_to_fetch:
-                try:
-                    idx_resp = run_async(_fetch_quotes_with_retry(s.client, _idx_to_fetch))
-                    for _iq, _disp_upper in _idx_disp.items():
-                        qd = idx_resp.get(_iq, {}) or {}
-                        qd2 = qd.get("quote", {}) or qd.get(_iq, {})
-                        last = extract_quote_last(qd2)
-                        if last is not None:
-                            s.spot_cache[_disp_upper] = last
-                            atm_svc.set_ticker_spot(_disp_upper, last)
-                except Exception as e:
-                    logger.warning("[ensure_atm_streaming] index quote fetch failed: %s", e)
+    # Index-level and ETF-proxy spots (throttled ~10 s, shared gates with
+    # the candlestick fragment).  Equity proxy spots only refresh while
+    # the equity stream is connected.
+    _refresh_spots(
+        _all_tickers, atm_svc,
+        refresh_equity=bool(svc and svc.is_connected and _first_exp),
+    )
 
     if svc and svc.is_connected and atm_svc and _first_exp:
 
-        # Pre-fetch ETF proxy spots via REST only every ~10 s to avoid
-        # blocking the Streamlit thread on every 2-second fragment tick.
-        # Between fetches we feed whatever is already in spot_cache.
-        # Equity tickers get their spot from this proxy quote; index
-        # symbols (SPX/RUT/NDX) keep their index-level spot (fed by the
-        # index quote above) but ALSO get the ETF-proxy price pushed via
-        # set_ticker_proxy_spot so their Level-1 / OPTIONS_BOOK
-        # subscriptions use real proxy strikes (SPY ~570) instead of
-        # non-existent index-level strikes (SPX ~5700).
-        _last_fetch_ts = s.get("_spot_fetch_ts", 0.0)
-        if _time_mod.time() - _last_fetch_ts >= 10:
-            s["_spot_fetch_ts"] = _time_mod.time()
-            _stream_symbols = list(dict.fromkeys(
-                _get_stream_symbol(t) for t in _all_tickers
-            ))
-            try:
-                quote_resp = run_async(fetch_quotes(s.client, _stream_symbols))
-                for disp_sym in _all_tickers:
-                    _disp_upper = _normalize_display_symbol(disp_sym)
-                    _sym = STREAM_SYMBOL_MAP.get(_disp_upper, _disp_upper)
-                    qd = quote_resp.get(_sym, {}) or {}
-                    quote = qd.get("quote", {}) or qd.get(_sym, {})
-                    last = extract_quote_last(quote)
-                    if last is None:
-                        continue
-                    if _disp_upper in INDEX_QUOTE_MAP:
-                        atm_svc.set_ticker_proxy_spot(_disp_upper, last)
-                    else:
-                        s.spot_cache[_disp_upper] = last
-            except Exception as e:
-                logger.warning("[ensure_atm_streaming] spot pre-fetch failed: %s", e)
-
-        # Refresh the Call/Put Price marks for every tracked ticker every
+        # Refresh the wall-strike marks for every tracked ticker every
         # ~2 s.  The streamed L1 bids only cover ATM strikes, and the wall
-        # / ATM marks are otherwise pushed only by the throttled analytics
-        # recompute (30-180 s), which makes the columns look frozen.  Quote
+        # marks are otherwise pushed only by the throttled analytics
+        # recompute (30-180 s), which makes the grid look frozen.  Quote
         # the ATM and wall-strike OCC symbols in one batched REST call.
         _last_opt_ts = s.get("_opt_price_fetch_ts", 0.0)
         if _time_mod.time() - _last_opt_ts >= 2:
@@ -288,8 +333,7 @@ def ensure_atm_streaming(stream_symbol: str):
                     s["_opt_nosyms_log_ts"] = _time_mod.time()
                     logger.info(
                         "[ensure_atm_streaming] no option quote symbols for %s "
-                        "(missing walls/ATM strike or expiration?) — "
-                        "Call/Put Price columns will not update",
+                        "(missing walls/ATM strike or expiration?)",
                         _all_tickers,
                     )
             if _quote_map:
@@ -658,6 +702,134 @@ def maybe_refresh_walls() -> None:
         _maybe_schedule_wall_refresh(t_upper, spot, now, include_full=True, atm_svc=atm_svc)
 
 
+def _update_kronos_forecast() -> None:
+    """Update Kronos forecast every 5 minutes during market hours."""
+    from scripts.kronos_forecaster import KronosForecaster
+    import pandas as pd
+    from pathlib import Path
+
+    s = st.session_state
+    _time_mod = __import__("time")
+
+    # Initialize forecaster if not exists
+    if "kronos_forecaster" not in s or not s.get("kronos_forecaster"):
+        logger.info("[_update_kronos_forecast] Initializing Kronos forecaster")
+        s["kronos_forecaster"] = KronosForecaster()
+
+    forecaster = s.get("kronos_forecaster")
+    if not forecaster:
+        logger.warning("[_update_kronos_forecast] Forecaster not found in session state")
+        return
+
+    logger.info("[_update_kronos_forecast] Starting forecast update process")
+
+    # Check if outside market hours and warn user
+    if not is_market_open():
+        logger.info("[_update_kronos_forecast] Current time is outside market hours (after-hours or pre-market)")
+
+    try:
+        # Load historical data from parquet file
+        CANDLE_CACHE_DIR = Path.home() / ".local" / "share" / "gex_app" / "candles"
+
+        # Get all tracked tickers
+        ticker_history = s.get("ticker_history", [])
+        if not ticker_history or not ticker_history[0]:
+            logger.info("[_update_kronos_forecast] No tickers tracked yet, skipping forecast update")
+            return
+
+        logger.info(f"[_update_kronos_forecast] Updating Kronos forecasts for {len(ticker_history)} tickers")
+
+        # Generate forecast parameters
+        _kronos_params = s.get("kronos_params", {})
+        pred_len = _kronos_params.get("pred_len", 120)
+        sample_count = _kronos_params.get("sample_count", 5)
+        temperature = _kronos_params.get("temperature", 1.0)
+        top_p = _kronos_params.get("top_p", 0.9)
+        lookback = 240  # 2 hours of 5-minute bars
+
+        logger.info(f"[_update_kronos_forecast] Running Monte Carlo sampling: pred_len={pred_len}, "
+                  f"sample_count={sample_count}, temperature={temperature}, top_p={top_p}")
+
+        # Initialize forecast cache if not exists
+        if "kronos_forecasts_cache" not in s:
+            s["kronos_forecasts_cache"] = {}
+
+        # Generate forecasts for each tracked ticker
+        for ticker in ticker_history:
+            logger.info(f"[_update_kronos_forecast] Processing ticker: {ticker}")
+
+            # Try to load the 5-minute parquet file (primary source for Kronos forecast)
+            parquet_path = CANDLE_CACHE_DIR / f"{ticker}_5m.parquet"
+
+            if not parquet_path.exists():
+                logger.warning(f"[_update_kronos_forecast] 5m parquet file not found for {ticker}: {parquet_path}")
+                # Try 1-minute parquet file as fallback
+                parquet_path = CANDLE_CACHE_DIR / f"{ticker}_1m.parquet"
+                if not parquet_path.exists():
+                    # Try 1-day parquet file as last resort
+                    parquet_path = CANDLE_CACHE_DIR / f"{ticker}_1d.parquet"
+                    if not parquet_path.exists():
+                        logger.warning(f"[_update_kronos_forecast] No parquet file found for ticker: {ticker}, skipping")
+                        continue
+
+            logger.info(f"[_update_kronos_forecast] Loading historical data from: {parquet_path}")
+
+            # Load parquet file
+            try:
+                historical_df = pd.read_parquet(parquet_path)
+            except Exception as e:
+                logger.warning(f"[_update_kronos_forecast] Failed to load parquet file for {ticker}: {e}")
+                continue
+
+            logger.info(f"[_update_kronos_forecast] Loaded {len(historical_df)} rows for {ticker}")
+
+            # Ensure we have enough data (lookback + prediction length)
+            min_rows = 400  # lookback for Kronos
+            if len(historical_df) < min_rows:
+                logger.warning(f"[_update_kronos_forecast] Insufficient data for {ticker}: {len(historical_df)} rows (need {min_rows}+), skipping")
+                continue
+
+            # Prepare historical dataframe for Kronos - use the last N bars
+            historical_df = historical_df.tail(min_rows).copy().reset_index(drop=True)
+
+            logger.info(f"[_update_kronos_forecast] Using {len(historical_df)} bars for {ticker}")
+
+            # Generate forecast
+            forecast_df, forecast_conf = forecaster.generate_forecast(
+                historical_df,
+                pred_len=pred_len,
+                lookback=lookback,
+                sample_count=sample_count,
+                temperature=temperature,
+                top_p=top_p
+            )
+
+            if forecast_df is not None and forecast_conf is not None:
+                # Store forecast per ticker
+                forecast_summary = forecaster.get_forecast_summary()
+                s["kronos_forecasts_cache"][ticker] = {
+                    "forecast_df": forecast_df,
+                    "forecast_summary": forecast_summary
+                }
+                if forecast_summary:
+                    logger.info(f"[_update_kronos_forecast] ✓ Forecast updated for {ticker}: "
+                              f"change_pct={forecast_summary.get('change_pct', 0):.2f}%, "
+                              f"Upside Prob={forecast_summary.get('upside_probability', 0):.1%}, "
+                              f"Vol Amp={forecast_summary.get('volatility_amplification', 0):.1%}")
+                else:
+                    logger.warning(f"[_update_kronos_forecast] ✓ Forecast data generated for {ticker} but summary is None")
+            else:
+                logger.warning(f"[_update_kronos_forecast] Forecast generation returned None for {ticker}")
+
+        # Update timestamp
+        s["_kronos_update_ts"] = _time_mod.time()
+        logger.info(f"[_update_kronos_forecast] ✓ All tickers forecast updates complete")
+
+    except Exception as e:
+        logger.warning("[_update_kronos_forecast] Failed to update Kronos forecasts: %s", e)
+        import traceback
+        traceback.print_exc()
+
 # ---------------------------------------------------------------------------
 # Periodic ticker poller
 # ---------------------------------------------------------------------------
@@ -700,6 +872,65 @@ async def _compute_walls_for_symbol(client, symbol: str) -> dict | None:
 
 
 
+def _push_walls_to_service(display_key: str, analytics: dict, data: list[dict], atm_svc) -> None:
+    """Push walls, expirations, ATM marks and wall-strike marks to the ATM service.
+
+    Shared by the full recompute and the lightweight wall refresh so both
+    paths keep the streaming service in sync identically.
+    """
+    if not atm_svc:
+        _record_wall_stability(display_key,
+                               analytics.get("put_wall"),
+                               analytics.get("call_wall"))
+        return
+
+    _pw = analytics.get("put_wall")
+    _cw = analytics.get("call_wall")
+    _record_wall_stability(display_key, _pw, _cw)
+    atm_svc.set_ticker_walls(display_key, _pw, _cw)
+
+    _exps = sorted(set(e["expiration"] for e in data))
+    if _exps:
+        atm_svc.set_ticker_expiration(display_key, _exps[0])
+        # Second-nearest expiration: a second ATM pair so the trade
+        # stream spans both closest expiries.
+        if len(_exps) > 1:
+            atm_svc.set_ticker_expiration2(display_key, _exps[1])
+
+    # Call/put marks at the ATM strike (for streaming quotes)
+    _atm_k = analytics.get("atm_strike")
+    _call_delta = None
+    _put_delta = None
+    if _atm_k:
+        _atm_exps = sorted({e["expiration"] for e in data if e["strike"] == _atm_k})
+        _call_mark = _put_mark = None
+        if _atm_exps:
+            _front = _atm_exps[0]
+            for e in data:
+                if e["strike"] == _atm_k and e["expiration"] == _front:
+                    if e["type"] == "CALL" and _call_mark is None:
+                        _call_mark = e.get("mark")
+                        _call_delta = e.get("delta")
+                    elif e["type"] == "PUT" and _put_mark is None:
+                        _put_mark = e.get("mark")
+                        _put_delta = e.get("delta")
+        atm_svc.set_ticker_option_prices(display_key, _call_mark, _put_mark)
+        # Delta values for index tickers ($SPX, $RUT, etc.) used by Net Flow.
+        if _call_delta is not None or _put_delta is not None:
+            atm_svc.set_ticker_atm_deltas(display_key, _call_delta, _put_delta)
+
+    # Option marks at the key wall strikes and extended strikes for Telegram.
+    atm_svc.set_ticker_wall_prices(
+        display_key,
+        analytics.get("put_wall_call_price"),
+        analytics.get("call_wall_put_price"),
+        analytics.get("call_wall_mark"),
+        analytics.get("put_wall_mark"),
+        analytics.get("put_wall_plus_spacing_call_price"),
+        analytics.get("call_wall_minus_spacing_put_price"),
+    )
+
+
 async def _recompute_symbol(display_key: str, client, loop, atm_svc=None) -> None:
     """Event-driven: fetch chain and recompute full analytics for a ticker."""
     try:
@@ -729,54 +960,7 @@ async def _recompute_symbol(display_key: str, client, loop, atm_svc=None) -> Non
         # Push walls and ATM option prices to the ATM service.
         # Use the normalized display key so _find_flow_for_display can
         # match the stored ticker key.
-        if atm_svc:
-            _pw = analytics.get("put_wall")
-            _cw = analytics.get("call_wall")
-            _record_wall_stability(display_key, _pw, _cw)
-            atm_svc.set_ticker_walls(display_key, _pw, _cw)
-            _exps = sorted(set(e["expiration"] for e in data))
-            if _exps:
-                atm_svc.set_ticker_expiration(display_key, _exps[0])
-                # Second-nearest expiration: a second ATM pair so the trade
-                # stream spans both closest expiries.
-                if len(_exps) > 1:
-                    atm_svc.set_ticker_expiration2(display_key, _exps[1])
-            # Call/put marks at the ATM strike (populates Call/Put Price columns)
-            _atm_k = analytics.get("atm_strike")
-            _call_delta = None
-            _put_delta = None
-            if _atm_k:
-                _atm_exps = sorted({e["expiration"] for e in data if e["strike"] == _atm_k})
-                _call_mark = _put_mark = None
-                if _atm_exps:
-                    _front = _atm_exps[0]
-                    for e in data:
-                        if e["strike"] == _atm_k and e["expiration"] == _front:
-                            if e["type"] == "CALL" and _call_mark is None:
-                                _call_mark = e.get("mark")
-                                _call_delta = e.get("delta")
-                            elif e["type"] == "PUT" and _put_mark is None:
-                                _put_mark = e.get("mark")
-                                _put_delta = e.get("delta")
-                atm_svc.set_ticker_option_prices(display_key, _call_mark, _put_mark)
-                # Set delta values for index tickers ($SPX, $RUT, etc.) to use in Net Flow calculation
-                if _call_delta is not None or _put_delta is not None:
-                    atm_svc.set_ticker_atm_deltas(display_key, _call_delta, _put_delta)
-            # Option marks at the key wall strikes: CALL at the put wall
-            # (support), PUT at the call wall (resistance), CALL at the
-            # call wall (resistance), and PUT at the put wall (support).
-            # These populate the grid's Call/Put Price columns.
-            atm_svc.set_ticker_wall_prices(
-                display_key,
-                analytics.get("put_wall_call_price"),
-                analytics.get("call_wall_put_price"),
-                analytics.get("call_wall_mark"),
-                analytics.get("put_wall_mark"),
-            )
-        else:
-            _record_wall_stability(display_key,
-                                   analytics.get("put_wall"),
-                                   analytics.get("call_wall"))
+        _push_walls_to_service(display_key, analytics, data, atm_svc)
 
         _si = compute_strike_increment(data)
         if _si is not None:
@@ -805,51 +989,7 @@ async def _refresh_walls_for_symbol(display_key: str, client, atm_svc=None) -> N
             return
         analytics, data = result["analytics"], result["data"]
 
-        if atm_svc:
-            _pw = analytics.get("put_wall")
-            _cw = analytics.get("call_wall")
-            _record_wall_stability(display_key, _pw, _cw)
-            atm_svc.set_ticker_walls(display_key, _pw, _cw)
-            _exps = sorted(set(e["expiration"] for e in data))
-            if _exps:
-                atm_svc.set_ticker_expiration(display_key, _exps[0])
-                # Second-nearest expiration: a second ATM pair so the trade
-                # stream spans both closest expiries.
-                if len(_exps) > 1:
-                    atm_svc.set_ticker_expiration2(display_key, _exps[1])
-            # Call/put marks at the ATM strike (populates Call/Put Price columns)
-            _atm_k = analytics.get("atm_strike")
-            _call_delta = None
-            _put_delta = None
-            if _atm_k:
-                _atm_exps = sorted({e["expiration"] for e in data if e["strike"] == _atm_k})
-                _call_mark = _put_mark = None
-                if _atm_exps:
-                    _front = _atm_exps[0]
-                    for e in data:
-                        if e["strike"] == _atm_k and e["expiration"] == _front:
-                            if e["type"] == "CALL" and _call_mark is None:
-                                _call_mark = e.get("mark")
-                                _call_delta = e.get("delta")
-                            elif e["type"] == "PUT" and _put_mark is None:
-                                _put_mark = e.get("mark")
-                                _put_delta = e.get("delta")
-                atm_svc.set_ticker_option_prices(display_key, _call_mark, _put_mark)
-                # Set delta values for index tickers ($SPX, $RUT, etc.) to use in Net Flow calculation
-                if _call_delta is not None or _put_delta is not None:
-                    atm_svc.set_ticker_atm_deltas(display_key, _call_delta, _put_delta)
-            # Option marks at the key wall strikes (Call/Put Price columns).
-            atm_svc.set_ticker_wall_prices(
-                display_key,
-                analytics.get("put_wall_call_price"),
-                analytics.get("call_wall_put_price"),
-                analytics.get("call_wall_mark"),
-                analytics.get("put_wall_mark"),
-            )
-        else:
-            _record_wall_stability(display_key,
-                                   analytics.get("put_wall"),
-                                   analytics.get("call_wall"))
+        _push_walls_to_service(display_key, analytics, data, atm_svc)
 
         _si = compute_strike_increment(data)
         if _si is not None:
@@ -972,6 +1112,34 @@ def render_atm_order_flow_grid():
 
     update_flow_cache()
 
+    # Manual refresh button for Kronos forecast
+    if st.button("🔄 Refresh Kronos Forecast", help="Manually refresh the Monte Carlo forecast"):
+        try:
+            s = st.session_state
+
+            # Initialize Kronos forecaster if not exists
+            if "kronos_forecaster" not in s or not s.get("kronos_forecaster"):
+                logger.info("[Manual Refresh] Initializing Kronos forecaster")
+                from scripts.kronos_forecaster import KronosForecaster
+                s["kronos_forecaster"] = KronosForecaster()
+                logger.info("[Manual Refresh] Kronos forecaster initialized successfully")
+
+            # Initialize session state if not exists
+            if "kronos_enabled" not in s:
+                s["kronos_enabled"] = True
+
+            if s.get("kronos_enabled", False):
+                _update_kronos_forecast()
+                st.success("Kronos forecast refreshed!")
+            else:
+                st.warning("Kronos forecast is enabled by default, but no historical data available for predictions. Make sure you have 5-minute OHLCV parquet files in ~/.local/share/gex_app/candles/")
+                logger.info("[Manual Refresh] Kronos enabled but no data available")
+        except Exception as e:
+            st.error(f"Failed to refresh forecast: {e}")
+            logger.error(f"[Manual Refresh] Error: {e}", exc_info=True)
+            import traceback
+            traceback.print_exc()
+
     tickers = s.get("ticker_history", [])
     rows = []
     if tickers:
@@ -997,41 +1165,49 @@ def render_atm_order_flow_grid():
                                f"{call_wall_val:,.2f}</span>"
                                ) if call_wall_val is not None else ""
 
-            # Grid pricing: Call Price column shows the CALL mark at the
-            # put-wall (support) strike; Put Price column shows the PUT
-            # mark at the call-wall (resistance) strike — the option you
-            # would buy at the key levels. Falls back to the matching ATM
-            # mark when a wall-level mark is unavailable.
-            _call_p = wall_prices.get("put_wall_call_price") or opt_prices.get("call")
-            _put_p = wall_prices.get("call_wall_put_price") or opt_prices.get("put")
-
             rows.append({
                 "Ticker": t_upper,
                 "Spot": spot,
                 "Expiration": expiration,
                 "Support": support_cell,
                 "Resistance": resistance_cell,
-                "Call Price": _call_p,
-                "Put Price": _put_p,
                 # Hidden keys (not rendered): raw GEX wall strikes for the
                 # Spot-cell zone coloring (_spot_cell_colorer).
                 "_put_wall": put_wall_val,
                 "_call_wall": call_wall_val,
+                "Upside Probability": 0.0,
+                "Volatility Amplification": 0.0
             })
-            
-            # Add Net Flow and Flow Ratio (from 4 most active expirations)
-            if atm_svc:
-                net_flow, flow_ratio, rolling_bullish, rolling_bearish, has_institutional = atm_svc.get_ticker_net_flow(t_upper)
-            else:
-                net_flow, flow_ratio, rolling_bullish, rolling_bearish, has_institutional = 0.0, 0.0, 0.0, 0.0, False
-            rows[-1]["Net Flow"] = net_flow
-            rows[-1]["Flow Ratio"] = flow_ratio
-            rows[-1]["Has Institutional"] = has_institutional
-            
+
             # Get per-ticker analytics cache for OI + Vol Support/Resistance
             _ticker_ana = _ticker_analytics_cache.get(t_upper.split(":")[0]) or {}
             rows[-1]["OI + Vol Support"] = _ticker_ana.get("oi_vol_support")
             rows[-1]["OI + Vol Resistance"] = _ticker_ana.get("oi_vol_resistance")
+
+            # Get Kronos forecast data for the ticker
+            _kronos_enabled = s.get("kronos_enabled", False)
+            logger.info(f"[ATM Order Flow Grid] Ticker: {t_upper}, Kronos enabled: {_kronos_enabled}")
+            if _kronos_enabled:
+                # Get forecasts cache for all tickers
+                _kronos_forecasts_cache = s.get("kronos_forecasts_cache", {})
+                logger.info(f"[ATM Order Flow Grid] Cache keys: {list(_kronos_forecasts_cache.keys())}, ticker: {t_upper}")
+
+                _kronos_forecast_summary = _kronos_forecasts_cache.get(t_upper, {}).get("forecast_summary")
+                logger.info(f"[ATM Order Flow Grid] Forecast summary for {t_upper}: {_kronos_forecast_summary}")
+
+                if _kronos_forecast_summary:
+                    # Upside Probability: confidence that price in 30 minutes will be higher than last known price
+                    upside_probability = _kronos_forecast_summary.get("upside_probability", 0.0)
+                    # Volatility Amplification: probability that predicted volatility will exceed recent historical volatility
+                    volatility_amplification = _kronos_forecast_summary.get("volatility_amplification", 0.0)
+                    rows[-1]["Upside Probability"] = upside_probability
+                    rows[-1]["Volatility Amplification"] = volatility_amplification
+                    logger.info(f"[ATM Order Flow Grid] Upside Probability: {upside_probability}, Volatility Amplification: {volatility_amplification}")
+                else:
+                    # Fallback to default values
+                    rows[-1]["Upside Probability"] = 0.0
+                    rows[-1]["Volatility Amplification"] = 0.0
+                    logger.warning(f"[ATM Order Flow Grid] No forecast found for {t_upper}, using defaults")
 
     if not rows:
         st.info("No tickers tracked yet. Add tickers on the main GammaEx page first.")
@@ -1046,12 +1222,12 @@ def render_atm_order_flow_grid():
         (r["Ticker"],
          r["Expiration"],
          r["Support"], r["Resistance"],
-         r["Call Price"], r["Put Price"],
          r.get("Net Flow"), r.get("Flow Ratio"),
          r.get("OI + Vol Support"), r.get("OI + Vol Resistance"),
          r.get("Has Institutional"),
-         r.get("Spot"), r.get("_put_wall"), r.get("_call_wall"),
-         tuple(sorted((_wall_stability.get(r["Ticker"]) or {}).items())))
+          r.get("Spot"), r.get("_put_wall"), r.get("_call_wall"),
+          r.get("Upside Probability"), r.get("Volatility Amplification"),
+          tuple(sorted((_wall_stability.get(r["Ticker"]) or {}).items())))
         for r in rows
     )
     data_hash = hash(data_key)
@@ -1110,17 +1286,15 @@ def render_atm_order_flow_grid():
         return ""
 
     cols = [
-        ("Ticker", "left", None, None),
-        ("Spot", "right", _fmt_money, _spot_cell_colorer),
-        ("Expiration", "center", lambda v: html.escape(format_expiration(v)) if v else "", None),
-        ("Support", "right", None, None),
-        ("Resistance", "right", None, None),
-        ("Call Price", "right", _fmt_money, None),
-        ("Put Price", "right", _fmt_money, None),
-        ("Net Flow", "right", None, None),
-        ("Flow Ratio", "right", lambda v: f"<span style='color:{'green' if v > 0.70 else ('red' if v < 0.30 else 'inherit')}'>{v:.2f}</span>" if v != 0 else "", None),
-        ("OI + Vol Support", "right", lambda v: f"${v:,.2f}" if v is not None else "", None),
-        ("OI + Vol Resistance", "right", lambda v: f"${v:,.2f}" if v is not None else "", None),
+        ("Ticker", "left", None, None, None, None),
+        ("Spot", "right", _fmt_money, _spot_cell_colorer, None, None),
+        ("Expiration", "center", lambda v: html.escape(format_expiration(v)) if v else "", None, None, None),
+        ("Support", "right", None, None, None, None),
+        ("Resistance", "right", None, None, None, None),
+        ("OI + Vol Support", "right", lambda v: f"${v:,.2f}" if v is not None else "", None, None, None),
+        ("OI + Vol Resistance", "right", lambda v: f"${v:,.2f}" if v is not None else "", None, None, None),
+        ("Upside Probability", "right", lambda v: f"{v:.1%}" if v is not None else "", None, None, None),
+        ("Volatility Amplification", "right", lambda v: f"{v:.1%}" if v is not None else "", None, None, None),
     ]
 
     thead = ""
@@ -1129,7 +1303,7 @@ def render_atm_order_flow_grid():
         tooltip = col[5] if len(col) > 5 else None
         tooltip_attr = f' data-tooltip="{html.escape(tooltip)}"' if tooltip else ""
         thead += f"<th{tooltip_attr}>{name}</th>"
-    
+
     tbody = []
     for r in rows:
         cells = []
@@ -1138,10 +1312,12 @@ def render_atm_order_flow_grid():
             align = col[1]
             fmt = col[2]
             colorer = col[3] if len(col) > 3 else None
-            if name == "Net Flow":
+            if name == "Upside Probability":
                 v = r[name]
-                has_inst = r.get("Has Institutional", False)
-                text = f"<span style='color:{'green' if v > 0 else ('red' if v < 0 else 'inherit')}'>{v:,.0f}{'*' if has_inst else ''}</span>" if v != 0 else ""
+                text = f"{v:.1%}" if v is not None else ""
+            elif name == "Volatility Amplification":
+                v = r[name]
+                text = f"{v:.1%}" if v is not None else ""
             elif fmt:
                 text = fmt(r[name])
             else:
@@ -1156,13 +1332,11 @@ def render_atm_order_flow_grid():
     table_html = (
         '<div class="flow-grid-wrap">'
         '<table class="flow-grid">'
-        # Explicit column widths: proportional split across the 15 columns,
-        # with the wall/price money columns a touch wider than the flow ones.
+        # Explicit column widths: proportional split across 9 columns
+        # (removed Call Price, Put Price, Kronos Forecast, Net Flow, and Flow Ratio columns).
         '<colgroup>'
-        '<col style="width:6%"><col style="width:6%"><col style="width:7%">'
+        '<col style="width:7%"><col style="width:7%"><col style="width:7%">'
         '<col style="width:7%"><col style="width:7%">'
-        '<col style="width:7%"><col style="width:7%">'
-        '<col style="width:6%"><col style="width:6%">'
         '<col style="width:7%"><col style="width:7%">'
         '<col style="width:7%"><col style="width:7%">'
         '<col style="width:7%"><col style="width:7%">'
@@ -1236,6 +1410,53 @@ def _maybe_send_telegram_alerts() -> None:
             telegram_alerts.send_telegram_alerts(alerts)
     except ImportError:
         # telegram_alerts not available, silently skip
-        pass
-    except Exception as e:
-        logger.warning(f"Telegram alert generation failed: {e}")
+                    # Upside Probability: confidence that price in 30 minutes will be higher than last known price
+                    upside_probability = _kronos_forecast_summary.get("upside_probability", 0.0)
+                    # Volatility Amplification: probability that predicted volatility will exceed recent historical volatility
+                    volatility_amplification = _kronos_forecast_summary.get("volatility_amplification", 0.0)
+                    rows[-1]["Upside Probability"] = upside_probability
+                    rows[-1]["Volatility Amplification"] = volatility_amplification
+                    logger.info(f"[ATM Order Flow Grid] Upside Probability: {upside_probability}, Volatility Amplification: {volatility_amplification}")
+
+    """Update Kronos forecast every 5 minutes during market hours.
+
+    Uses Monte Carlo sampling (5 independent sample paths) to generate probabilistic
+    forecasts. Updates include:
+    - Upside Probability: confidence that price in 30 minutes will be higher than last known price
+    - Volatility Amplification: probability that predicted volatility will exceed recent historical volatility
+    - Change %: expected price change over the prediction period
+
+    Forecast parameters:
+    - Timeframe: 5 minutes
+    - Lookback window: 240 bars (2 hours)
+    - Prediction length: 120 bars (30 minutes)
+    - Sample count: 5 independent paths (Monte Carlo)
+    - Update frequency: Every 5 minutes during market hours
+    - Historical data source: ~/.local/share/gex_app/candles/{ticker}_5m.parquet
+
+    The forecast flows through kronos_forecast_summary → session state → Order Flow grid display.
+    """
+
+    """Render the ATM Order Flow as an HTML table (mirrors the style of the
+    main app's Options Data table): one row per tracked ticker with
+    Bullish / Bearish flow, a coloured Status cell, and formatted numbers.
+
+    Displays Kronos forecast metrics for each ticker:
+    - Upside Probability: confidence that price in 30 minutes will be higher than last known price
+    - Volatility Amplification: probability that predicted volatility will exceed recent historical volatility
+
+    Features:
+    - Manual forecast refresh button to trigger Monte Carlo forecast updates
+    - Auto-refresh every 5 minutes during market hours
+    - Uses 5m parquet files as primary historical data source
+    - Fallback to 1m or 1d parquet files if 5m data is unavailable
+
+    Used by the Order Flow tab in the main app (wrapped in a refresh fragment).
+    The legend and CSS style are rendered separately via
+    ``render_flow_legend_and_style`` so they are not re-injected every tick.
+
+    A plain HTML table (via ``st.markdown``) is used instead of
+    ``st.dataframe`` because Streamlit's dataframe draws its headers on a
+    canvas, which cannot wrap them; ``table-layout: fixed`` + wrapping
+    headers keep all columns visible.
+    """

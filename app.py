@@ -1,5 +1,8 @@
 import logging
 
+import os
+os.environ['TORCH_CUDA_ALLOC_CONF'] = 'expandable_segments:True'
+
 import pandas as pd
 import streamlit as st
 from scripts import landing, persistent_session

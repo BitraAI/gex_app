@@ -47,6 +47,45 @@ def _normalize_sel_exp(sel: Any) -> list[str]:
     return list(sel)
 
 
+def infer_trade_direction(price: float, bid: float | None, ask: float | None,
+                          prev_price: float | None = None,
+                          last_direction: str = "") -> str:
+    """Classify a trade as ``"buy"``, ``"sell"`` or ``""`` (unknown).
+
+    Quote-midpoint comparison first, falling back to the Lee-Ready tick
+    test (price vs previous price, then the last known direction).  Shared
+    by the equity and option streaming services, which previously kept
+    byte-identical copies."""
+    if bid is not None and ask is not None:
+        spread = ask - bid
+        if spread > 0:
+            mid = (ask + bid) / 2
+            if price > mid:
+                return "buy"
+            elif price < mid:
+                return "sell"
+            else:
+                # Price = mid: use Lee-Ready tick test
+                if prev_price is not None:
+                    if price > prev_price:
+                        return "buy"
+                    elif price < prev_price:
+                        return "sell"
+                    return last_direction
+                return ""
+
+    # No valid spread available — use the tick test when prev_price is known.
+    if price is not None and price > 0 and prev_price is not None:
+        if price > prev_price:
+            return "buy"
+        elif price < prev_price:
+            return "sell"
+        else:
+            return last_direction
+
+    return ""
+
+
 def is_market_open() -> bool:
     """Return True if US regular equity trading hours are currently open
     (09:30-16:00 ET, Mon-Fri, excluding major holidays)."""

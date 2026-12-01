@@ -5,6 +5,7 @@ from scripts.calculations import (
     aggregate_by_strike,
     aggregate_by_expiration,
     compute_totals,
+    get_strike_spacing,
 )
 from scripts.svi import calibrate as calibrate_ssvi
 from scripts.svi import skew_for_tte as ssvi_skew_for_tte
@@ -133,6 +134,17 @@ def compute_analytics(
     _call_wall_puts = [e for e in data if e["strike"] == call_wall and e["type"] == "PUT"] if call_wall else []
     analytics["put_wall_call_price"] = min(_put_wall_calls, key=lambda e: e.get("days_to_exp", 999)).get("mark") if _put_wall_calls else None
     analytics["call_wall_put_price"] = min(_call_wall_puts, key=lambda e: e.get("days_to_exp", 999)).get("mark") if _call_wall_puts else None
+
+    # Prices at extended wall strikes for Telegram alerts
+    spacing = get_strike_spacing(spot)
+    # BUY CALL trigger strike: put_wall + spacing, get CALL price at that strike
+    call_strike_at_put_wall_plus = put_wall + spacing if put_wall else None
+    _calls_at_target = [e for e in data if e["strike"] == call_strike_at_put_wall_plus and e["type"] == "CALL"] if call_strike_at_put_wall_plus else []
+    analytics["put_wall_plus_spacing_call_price"] = min(_calls_at_target, key=lambda e: e.get("days_to_exp", 999)).get("mark") if _calls_at_target else None
+    # BUY PUT trigger strike: call_wall - spacing, get PUT price at that strike
+    put_strike_at_call_wall_minus = call_wall - spacing if call_wall else None
+    _puts_at_target = [e for e in data if e["strike"] == put_strike_at_call_wall_minus and e["type"] == "PUT"] if put_strike_at_call_wall_minus else []
+    analytics["call_wall_minus_spacing_put_price"] = min(_puts_at_target, key=lambda e: e.get("days_to_exp", 999)).get("mark") if _puts_at_target else None
 
     atm_strike = min(strikes, key=lambda s: abs(s["strike"] - spot))["strike"] if strikes else None
     analytics["atm_strike"] = atm_strike

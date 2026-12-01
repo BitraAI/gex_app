@@ -8,7 +8,7 @@ from collections import deque
 from datetime import datetime
 import pandas as pd
 from scripts._constants import STREAM_SYMBOL_MAP, MAX_BAR_ROWS, INDEX_QUOTE_MAP
-from scripts._utils import load_json, save_json
+from scripts._utils import load_json, save_json, infer_trade_direction
 from scripts.calculations import calculate_atm_strike, get_strike_spacing
 
 logger = logging.getLogger(__name__)
@@ -171,6 +171,56 @@ def _find_flow_for_display(spots: dict, display_symbol: str) -> dict | None:
     return None
 
 
+def _new_ticker_record(stream_symbol: str, expiration: str | None,
+                       spot: float = 0.0, proxy_spot: float | None = None) -> dict:
+    """Uniform ``_ticker_flows`` record initializer.
+
+    Both ``_init_all_tickers`` and the ``set_ticker_spot`` auto-create path
+    use this so every entry carries the same key set.  Previously the two
+    inline copies drifted, leaving later-updated keys (extended wall
+    prices, proxy spot, last size, expiration flows) missing on
+    auto-created tickers."""
+    return {
+        "stream_symbol": stream_symbol,
+        "spot": spot,
+        "atm_strike": calculate_atm_strike(spot) if spot > 0 else 0.0,
+        "last_atm_reference": spot,
+        "expiration": expiration,
+        "call_wall": None,
+        "put_wall": None,
+        "call_sym": None,
+        "put_sym": None,
+        "call_bid": None,
+        "call_ask": None,
+        "put_bid": None,
+        "put_ask": None,
+        "call_mark": None,
+        "put_mark": None,
+        "put_wall_call_price": None,
+        "call_wall_put_price": None,
+        "call_wall_call_price": None,
+        "put_wall_put_price": None,
+        "put_wall_plus_spacing_call_price": None,
+        "call_wall_minus_spacing_put_price": None,
+        "proxy_spot": proxy_spot,
+        "bullish": 0,
+        "bearish": 0,
+        "buy_vol": 0,
+        "sell_vol": 0,
+        "cumulative_call_buy": 0,
+        "cumulative_call_sell": 0,
+        "cumulative_put_buy": 0,
+        "cumulative_put_sell": 0,
+        "call_delta": None,
+        "put_delta": None,
+        "expiration2": None,
+        "delta_buy": 0.0,
+        "delta_sell": 0.0,
+        "last_size": 0,
+        "expiration_flows": [],
+    }
+
+
 class AtmOptionVolumeService:
     """Aggregates LEVELONE_OPTIONS trade ticks into 1-second bars with
     buy/sell volume split.  Uses a shared StreamClient (from the equity
@@ -240,11 +290,6 @@ class AtmOptionVolumeService:
         # spamming the Schwab API with failed requests every 2-second tick.
         self._last_sub_attempt: float = 0.0
         self._reconnect_interval: float = 5.0
-
-        # Ticker symbols whose front expiration has been explicitly verified
-        # via the Schwab option-expiration-chain API.  Used to avoid
-        # re-fetching on every grid render.
-        # REMOVED: _expiration_verified - was added but never read
 
         # Ticker symbols whose put/call walls have been fetched via a full
         # option-chain REST query.  Used to pace the lazy background fetch
@@ -416,39 +461,9 @@ class AtmOptionVolumeService:
                 if norm in self._ticker_flows:
                     continue
                 stream_sym = _get_stream_symbol(sym)
-                self._ticker_flows[norm] = {
-                    "stream_symbol": stream_sym,
-                    "spot": 0.0,
-                    "atm_strike": 0.0,
-                    "last_atm_reference": 0.0,
-                    "expiration": self._expiration,
-                    "call_wall": None,
-                    "put_wall": None,
-                    "call_sym": None,
-                    "put_sym": None,
-                    "call_bid": None,
-                    "call_ask": None,
-                    "put_bid": None,
-                    "put_ask": None,
-                    "call_mark": None,
-                    "put_mark": None,
-                    "put_wall_call_price": None,
-                    "call_wall_put_price": None,
-                    "call_wall_call_price": None,
-                    "put_wall_put_price": None,
-                    "bullish": 0,
-                    "bearish": 0,
-                    "buy_vol": 0,
-                    "sell_vol": 0,
-                    "cumulative_call_buy": 0,
-                    "call_delta": None,
-                    "put_delta": None,
-                    "expiration2": None,
-                    "delta_buy": 0.0,
-                    "delta_sell": 0.0,
-                    "last_size": 0,
-                    "expiration_flows": [],
-                }
+                self._ticker_flows[norm] = _new_ticker_record(
+                    stream_sym, self._expiration,
+                )
 
     def stop(self):
         self._stop_locked()
@@ -754,6 +769,8 @@ class AtmOptionVolumeService:
                     "call_wall_put_price": ticker.get("call_wall_put_price"),
                     "call_wall_call_price": ticker.get("call_wall_call_price"),
                     "put_wall_put_price": ticker.get("put_wall_put_price"),
+                    "put_wall_plus_spacing_call_price": ticker.get("put_wall_plus_spacing_call_price"),
+                    "call_wall_minus_spacing_put_price": ticker.get("call_wall_minus_spacing_put_price"),
                 },
                 "put_wall": ticker.get("put_wall"),
                 "call_wall": ticker.get("call_wall"),
@@ -955,18 +972,22 @@ class AtmOptionVolumeService:
                                 put_wall_call_price: float | None,
                                 call_wall_put_price: float | None,
                                 call_wall_call_price: float | None = None,
-                                put_wall_put_price: float | None = None):
+                                put_wall_put_price: float | None = None,
+                                put_wall_plus_spacing_call_price: float | None = None,
+                                call_wall_minus_spacing_put_price: float | None = None):
         """Store the option marks at the key wall strikes for a tracked
         ticker:
           - put_wall_call_price: CALL mark at the put-wall (support) strike
           - call_wall_put_price:  PUT mark at the call-wall (resistance) strike
           - call_wall_call_price: CALL mark at the call-wall (resistance) strike
           - put_wall_put_price:   PUT mark at the put-wall (support) strike
+          - put_wall_plus_spacing_call_price: CALL mark at put_wall + spacing (Telegram BUY CALL trigger)
+          - call_wall_minus_spacing_put_price: PUT mark at call_wall - spacing (Telegram BUY PUT trigger)
 
         Pushed alongside ``set_ticker_walls`` from the REST chain recompute
         (``_recompute_symbol`` / ``_refresh_walls_for_symbol``) so the grid
         can price the options at the levels rather than at-the-money."""
-        if put_wall_call_price is None and call_wall_put_price is None and call_wall_call_price is None and put_wall_put_price is None:
+        if put_wall_call_price is None and call_wall_put_price is None and call_wall_call_price is None and put_wall_put_price is None and put_wall_plus_spacing_call_price is None and call_wall_minus_spacing_put_price is None:
             return
         with self._lock:
             ticker = _find_flow_for_display(self._ticker_flows, display_symbol)
@@ -980,6 +1001,10 @@ class AtmOptionVolumeService:
                 ticker["call_wall_call_price"] = float(call_wall_call_price)
             if put_wall_put_price is not None:
                 ticker["put_wall_put_price"] = float(put_wall_put_price)
+            if put_wall_plus_spacing_call_price is not None:
+                ticker["put_wall_plus_spacing_call_price"] = float(put_wall_plus_spacing_call_price)
+            if call_wall_minus_spacing_put_price is not None:
+                ticker["call_wall_minus_spacing_put_price"] = float(call_wall_minus_spacing_put_price)
 
 
     def _recalc_atm_if_moved(self, display_symbol: str, ticker: dict,
@@ -1048,39 +1073,9 @@ class AtmOptionVolumeService:
                 if allow_auto_create and norm in INDEX_QUOTE_MAP and not _is_index_in_history(norm, self._all_tickers):
                     return
                 stream_sym = _get_stream_symbol(norm)
-                self._ticker_flows[norm] = {
-                    "stream_symbol": stream_sym,
-                    "spot": spot,
-                    "atm_strike": calculate_atm_strike(spot),
-                    "last_atm_reference": spot,
-                    "expiration": self._expiration,
-                    "call_wall": None,
-                    "put_wall": None,
-                    "call_sym": None,
-                    "put_sym": None,
-                    "call_bid": None,
-                    "call_ask": None,
-                    "put_bid": None,
-                    "put_ask": None,
-                    "call_mark": None,
-                    "put_mark": None,
-                    "put_wall_call_price": None,
-                    "call_wall_put_price": None,
-                    "proxy_spot": None,
-                    "bullish": 0,
-                    "bearish": 0,
-                    "buy_vol": 0,
-                    "sell_vol": 0,
-                       "cumulative_call_buy": 0,
-                   "cumulative_call_sell": 0,
-                    "cumulative_put_buy": 0,
-                    "cumulative_put_sell": 0,
-                    "call_delta": None,
-                    "put_delta": None,
-                    "expiration2": None,
-                    "delta_buy": 0.0,
-                    "delta_sell": 0.0,
-                }
+                self._ticker_flows[norm] = _new_ticker_record(
+                    stream_sym, self._expiration, spot=spot,
+                )
             if ticker is not None:
                 old = ticker["spot"]
                 ticker["spot"] = spot
@@ -1791,33 +1786,4 @@ class AtmOptionVolumeService:
                 found["bearish_raw"].popleft()
 
     def _infer_dir(self, price: float, bid: float | None, ask: float | None, prev_price: float | None = None, last_direction: str = "") -> str:
-        if bid is not None and ask is not None:
-            spread = ask - bid
-            if spread > 0:
-                mid = (ask + bid) / 2
-                if price > mid:
-                    return "buy"
-                elif price < mid:
-                    return "sell"
-                else:
-                    # Price = mid: use Lee-Ready tick test
-                    if prev_price is not None:
-                        if price > prev_price:
-                            return "buy"
-                        elif price < prev_price:
-                            return "sell"
-                        else:
-                            # Price = prev_price: use last direction
-                            return last_direction
-                    return ""
-        
-        # No valid spread available - use tick test if prev_price known
-        if price is not None and price > 0 and prev_price is not None:
-            if price > prev_price:
-                return "buy"
-            elif price < prev_price:
-                return "sell"
-            else:
-                return last_direction
-        
-        return ""
+        return infer_trade_direction(price, bid, ask, prev_price, last_direction)
