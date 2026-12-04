@@ -3,22 +3,22 @@
 Generates alerts ONLY for two specific BUY conditions:
 
 1. BUY CALL: Spot price is below the stable GEX Put Wall upper threshold.
-   Condition: Spot_Price < Put_Wall + (Strike_Spacing / 4)
-   - Put Wall must be confirmed STABLE based on GEX wall stability metrics.
+    Condition: Spot_Price < Put_Wall + (Strike_Spacing / 4)
+    - Put Wall must be confirmed STABLE based on GEX wall stability metrics.
 
 2. BUY PUT: Spot price is above the stable GEX Call Wall lower threshold.
-   Condition: Spot_Price > Call_Wall - (Strike_Spacing / 4)
-   - Call Wall must be confirmed STABLE based on GEX wall stability metrics.
+    Condition: Spot_Price > Call_Wall - (Strike_Spacing / 4)
+    - Call Wall must be confirmed STABLE based on GEX wall stability metrics.
 
  STRICT RULES:
- - Alert ONLY when the respective wall is STABLE and the exact price condition is satisfied.
- - Ignore unstable walls, price outside the specified ranges, and incomplete data.
- - Do NOT generate SELL, HOLD, WAIT, neutral, or speculative alerts.
- - Avoid duplicate alerts for the same stock and signal while the condition remains active.
- - Re-alert only after the condition becomes inactive and triggers again.
- - Monitor all symbols independently.
- - Use real-time spot prices and the latest available GEX data.
- - Do not assume a wall is stable without sufficient confirmation.
+- Alert ONLY when the respective wall is STABLE and the exact price condition is satisfied.
+- Ignore unstable walls, price outside the specified ranges, and incomplete data.
+- Do NOT generate SELL, HOLD, WAIT, neutral, or speculative alerts.
+- Avoid duplicate alerts for the same stock and signal while the condition remains active.
+- Re-alert only after the condition becomes inactive and triggers again.
+- Monitor all symbols independently.
+- Use real-time spot prices and the latest available GEX data.
+- Do not assume a wall is stable without sufficient confirmation.
 
 OUTPUT FORMAT:
 Only output qualifying alerts, with a maximum of 5 lines per update.
@@ -108,40 +108,40 @@ def _clear_alert_timestamp(symbol: str, signal_type: str) -> None:
 
 def generate_telegram_alerts() -> list[str]:
     """Generate Telegram alerts for qualifying BUY signals.
-    
+
     Returns a list of alert strings (max 5) for symbols that meet the criteria.
     Only sends alerts during US market hours (09:30-16:00 ET, Mon-Fri).
     """
     # Only generate alerts during market hours
     if not is_market_open():
         return []
-    
+
     alerts: list[str] = []
     s = st.session_state
-    
+
     # Get the current symbol and all tracked tickers
     current_sym = _normalize_display_symbol(s.get("symbol", ""))
     tickers = list(s.get("ticker_history", []))
-    
+
     # If current symbol is not in ticker history, add it
     if current_sym and current_sym not in tickers:
         tickers = [current_sym] + tickers
-    
+
     for ticker in tickers:
         if len(alerts) >= 5:
             break
-            
+
         t_upper = _normalize_display_symbol(ticker)
-        
+
         # Get current data
         atm_svc = s.get("atm_option_service")
         if not atm_svc:
             continue
-            
+
         snap = atm_svc.get_ticker_snapshot(t_upper)
         if not snap:
             continue
-            
+
         spot = snap.get("spot", 0.0)
         put_wall = snap.get("put_wall")
         call_wall = snap.get("call_wall")
@@ -149,20 +149,20 @@ def generate_telegram_alerts() -> list[str]:
         net_gex = snap.get("net_gex")
         # The snapshot has no expiration field; ask the service directly.
         expiration = atm_svc.get_ticker_expiration(t_upper)
-        
+
         # Skip if missing critical data
         if spot <= 0:
             continue
-        
+
         # Format expiration date for display
         exp_date = ""
         if expiration:
             # expiration is typically in format "YYYY-MM-DD" or similar
             exp_date = expiration
-            
+
         spacing = get_strike_spacing(spot) if spot > 0 else 1.0
         zone = spacing * 0.25
-        
+
         # Format NET GEX as plain text. Telegram's HTML parse_mode does NOT
         # support <span> or inline color styles — sending them makes the API
         # reject the whole message with HTTP 400 ("can't parse entities: Tag
@@ -177,7 +177,7 @@ def generate_telegram_alerts() -> list[str]:
             gex_str = f"{_gex_emoji} GEX: {net_gex:+,.0f}"
         else:
             gex_str = "GEX: N/A"
-        
+
         # BUY CALL requires ALL of:
         #   - Spot < Put_Wall + (Strike_Spacing / 4)
         #   - Put Wall STABLE
@@ -196,7 +196,22 @@ def generate_telegram_alerts() -> list[str]:
                 call_price = wall_prices.get("put_wall_plus_spacing_call_price")
                 call_str = f"{float(call_price):.2f}" if call_price is not None else "N/A"
 
-                alert = f"{gex_str} | {t_upper} | {spot:.2f} | BUY CALL {target_strike_call:.2f} @ {call_str} | Exp: {exp_date}"
+                # Get Kronos forecast for this ticker
+                kronos_forecasts = s.get("kronos_forecasts_cache", {})
+                kronos_forecast = None
+                if t_upper in kronos_forecasts:
+                    forecast_data = kronos_forecasts[t_upper].get("forecast_df")
+                    if forecast_data is not None and len(forecast_data) > 0:
+                        pred_values = forecast_data[['close']].to_numpy().reshape(1, -1)
+                        if pred_values.size > 0:
+                            kronos_forecast = pred_values[0, -1]
+
+                # Format Kronos forecast if available
+                kronos_str = ""
+                if kronos_forecast is not None:
+                    kronos_str = " | Kronos: $" + kronos_forecast.toFixed(2)
+
+                alert = f"{gex_str} | {t_upper} | {spot:.2f} | BUY CALL {target_strike_call:.2f} @ {call_str}{kronos_str} | Exp: {exp_date}"
                 alerts.append(alert)
                 _update_alert_timestamp(t_upper, "call")
                 logger.info(f"TELEGRAM ALERT generated: {alert}")
@@ -224,7 +239,22 @@ def generate_telegram_alerts() -> list[str]:
                 put_price = wall_prices.get("call_wall_minus_spacing_put_price")
                 put_str = f"{float(put_price):.2f}" if put_price is not None else "N/A"
 
-                alert = f"{gex_str} | {t_upper} | {spot:.2f} | BUY PUT {target_strike_put:.2f} @ {put_str} | Exp: {exp_date}"
+                # Get Kronos forecast for this ticker
+                kronos_forecasts = s.get("kronos_forecasts_cache", {})
+                kronos_forecast = None
+                if t_upper in kronos_forecasts:
+                    forecast_data = kronos_forecasts[t_upper].get("forecast_df")
+                    if forecast_data is not None and len(forecast_data) > 0:
+                        pred_values = forecast_data[['close']].to_numpy().reshape(1, -1)
+                        if pred_values.size > 0:
+                            kronos_forecast = pred_values[0, -1]
+
+                # Format Kronos forecast if available
+                kronos_str = ""
+                if kronos_forecast is not None:
+                    kronos_str = " | Kronos: $" + kronos_forecast.toFixed(2)
+
+                alert = f"{gex_str} | {t_upper} | {spot:.2f} | BUY PUT {target_strike_put:.2f} @ {put_str}{kronos_str} | Exp: {exp_date}"
                 alerts.append(alert)
                 _update_alert_timestamp(t_upper, "put")
                 logger.info(f"TELEGRAM ALERT generated: {alert}")
@@ -233,13 +263,13 @@ def generate_telegram_alerts() -> list[str]:
         else:
             # Condition inactive -> clear dedup so a later re-trigger re-alerts.
             _clear_alert_timestamp(t_upper, "put")
-    
+
     return alerts
 
 
 def send_telegram_alerts(alerts: list[str]) -> bool:
     """Send alerts to Telegram if configured.
-    
+
     Returns True if alerts were sent successfully, False otherwise.
     If Telegram is not configured, returns False without sending.
     """
@@ -248,14 +278,14 @@ def send_telegram_alerts(alerts: list[str]) -> bool:
 
     text = "\n".join(alerts[:5])
     message = f"<b>GEX Alerts</b>\n\n{text}"
-    
+
     url = f"https://api.telegram.org/bot{config.TELEGRAM_BOT_TOKEN}/sendMessage"
     payload = {
         "chat_id": config.TELEGRAM_CHAT_ID,
         "text": message,
         "parse_mode": "HTML"
     }
-    
+
     try:
         data = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
