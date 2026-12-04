@@ -5,20 +5,14 @@ callback_url = "https://127.0.0.1:8182/"
 token_file = "~/.local/share/gex_app/schwab_token.json"
 max_token_age_days = 7
  
-# Magic-link login + invite-approval email delivery. Unregistered email
-# addresses get an access request sent to operator_addr (default: from_addr).
-# Omitted/blank smtp_host disables email: links are then written to the app
-# log instead.
-[email]
-smtp_host = "smtp.gmail.com"
-smtp_port = 587
-smtp_user = "your-account@gmail.com"
-smtp_password = "your-16-character-app-password"  # https://myaccount.google.com/apppasswords
-from_addr = "your-account@gmail.com"
-# operator_addr = ""   # who receives access requests (default: from_addr)
+# Note: Email configuration has been removed from config.toml due to Streamlit API changes.
+# The app will use default values from scripts/config.py.
+# Email can be configured via environment variables if needed:
+#   GEX_SMTP_USER, GEX_SMTP_PASSWORD, etc.
 
 # Telegram alerts for GEX Wall-based BUY signals.
-# Set bot_token and chat_id to enable.
-# See https://core.telegram.org/bots for how to create a bot and get your token.
-# Note: bot_token and chat_id have been deprecated. Configure via environment variables.
+# Note: bot_token and chat_id have been deprecated. Configure via environment variables:
+#   export STREAMLIT_TELEGRAM_BOT_TOKEN="YOUR_BOT_TOKEN"
+#   export STREAMLIT_TELEGRAM_CHAT_ID="YOUR_CHAT_ID"
+# See https://docs.streamlit.io/library/advanced-features/telegram-integration
 [telegram]

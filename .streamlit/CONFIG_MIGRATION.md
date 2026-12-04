@@ -5,58 +5,62 @@
 The following configuration options have been removed from `.streamlit/config.toml` due to Streamlit API changes:
 
 ### Removed Options
-1. **`email.use_ssl`** - Previously controlled SMTP SSL/TLS connection
-2. **`email.link_base`** - Previously specified the base URL for magic-link emails
-3. **`telegram.bot_token`** - Previously configured Telegram bot token
-4. **`telegram.chat_id`** - Previously configured Telegram chat ID
+1. **All `[email]` options**: `smtp_host`, `smtp_port`, `smtp_user`, `smtp_password`, `from_addr`, `use_ssl`, `link_base`, `operator_addr`
+2. **`[telegram]` options**: `bot_token`, `chat_id` (use environment variables instead)
 
 ## How to Configure These Options
 
 ### Email Configuration
 
-**Option 1: Use SSL (Port 465)**
-```toml
-[email]
-smtp_host = "smtp.gmail.com"
-smtp_port = 465
-smtp_user = "your-email@gmail.com"
-smtp_password = "your-app-password"
-from_addr = "your-email@gmail.com"
+The `[email]` section has been **completely removed** from config.toml. The app uses default values from `scripts/config.py`:
+
+- **SMTP_HOST**: Empty (email disabled by default)
+- **SMTP_PORT**: 587
+- **SMTP_USER**: Empty
+- **SMTP_PASSWORD**: Empty
+- **SMTP_FROM**: `gex_app@localhost`
+- **SMTP_USE_SSL**: False (unless port 465 is configured)
+- **LINK_BASE**: `http://localhost:8501`
+
+**To enable email:**
+```bash
+# Set environment variables (recommended)
+export GEX_SMTP_USER="your-email@gmail.com"
+export GEX_SMTP_PASSWORD="your-app-password"
+export GEX_SMTP_HOST="smtp.gmail.com"
+export GEX_SMTP_PORT="587"
+export GEX_SMTP_FROM="your-email@gmail.com"
+export GEX_LINK_BASE="http://localhost:8501"
+
+# Or use Python environment
+python3 -m streamlit run app.py --env.file .streamlit/env.local
 ```
 
-**Option 2: Use TLS (Port 587) - Recommended**
-```toml
-[email]
-smtp_host = "smtp.gmail.com"
-smtp_port = 587
-smtp_user = "your-email@gmail.com"
-smtp_password = "your-app-password"
-from_addr = "your-email@gmail.com"
-```
-
-> **Note:** The `use_ssl` option is no longer supported. Choose port 465 for SSL or port 587 for TLS.
+**For SSL/TLS:**
+- Use `smtp_port = 465` for SSL, or `smtp_port = 587` for TLS
+- Streamlit no longer reads these options from config
 
 ### Telegram Configuration
 
-Telegram configuration is now done via **environment variables** instead of the config file.
+Telegram configuration is now done via **environment variables**.
 
 #### Set Environment Variables
 ```bash
 # For bash
-export STREAMLIT_TELEGRAM_BOT_TOKEN="YOUR_BOT_TOKEN"
-export STREAMLIT_TELEGRAM_CHAT_ID="YOUR_CHAT_ID"
+export GEX_TELEGRAM_BOT_TOKEN="YOUR_BOT_TOKEN"
+export GEX_TELEGRAM_CHAT_ID="YOUR_CHAT_ID"
 
 # For zsh
-export STREAMLIT_TELEGRAM_BOT_TOKEN="YOUR_BOT_TOKEN"
-export STREAMLIT_TELEGRAM_CHAT_ID="YOUR_CHAT_ID"
+export GEX_TELEGRAM_BOT_TOKEN="YOUR_BOT_TOKEN"
+export GEX_TELEGRAM_CHAT_ID="YOUR_CHAT_ID"
 
 # For Windows PowerShell
-$env:STREAMLIT_TELEGRAM_BOT_TOKEN="YOUR_BOT_TOKEN"
-$env:STREAMLIT_TELEGRAM_CHAT_ID="YOUR_CHAT_ID"
+$env:GEX_TELEGRAM_BOT_TOKEN="YOUR_BOT_TOKEN"
+$env:GEX_TELEGRAM_CHAT_ID="YOUR_CHAT_ID"
 
 # For Windows CMD
-set STREAMLIT_TELEGRAM_BOT_TOKEN=YOUR_BOT_TOKEN
-set STREAMLIT_TELEGRAM_CHAT_ID=YOUR_CHAT_ID
+set GEX_TELEGRAM_BOT_TOKEN=YOUR_BOT_TOKEN
+set GEX_TELEGRAM_CHAT_ID=YOUR_CHAT_ID
 ```
 
 #### Add to Streamlit Secrets (Recommended)
@@ -77,17 +81,18 @@ chat_id = st.secrets.telegram.chat_id
 
 ## Why These Changes?
 
-Streamlit regularly updates its API to improve security and flexibility. These configuration options were deprecated in favor of:
+Streamlit regularly updates its API to improve security and flexibility. These configuration options were removed because:
 
-1. **Environment Variables**: More secure, doesn't require file changes
-2. **Secrets Management**: Better integration with secrets management systems
-3. **Port Configuration**: SSL/TLS is now controlled via port numbers instead of separate flags
+1. **Security**: Environment variables are more secure than config file storage
+2. **Simplicity**: Configuration is now managed through environment variables and secrets
+3. **Flexibility**: Different configurations can be used for development, staging, and production
+4. **No breaking changes**: The app's `scripts/config.py` has fallback defaults
 
 ## Need Help?
 
 - [Streamlit Telegram Integration Docs](https://docs.streamlit.io/library/advanced-features/telegram-integration)
-- [Streamlit Email Config Docs](https://docs.streamlit.io/library/advanced-features/email)
 - [Streamlit Secrets Management](https://docs.streamlit.io/library/advanced-features/secret-management)
+- [Environment Variables in Streamlit](https://docs.streamlit.io/library/advanced-features/environment-variables)
 
 ## Example Complete Configuration
 
@@ -102,26 +107,26 @@ callback_url = "https://127.0.0.1:8182/"
 token_file = "~/.local/share/gex_app/schwab_token.json"
 max_token_age_days = 30
 
-# Email configuration (TLS recommended)
-[email]
-smtp_host = "smtp.gmail.com"
-smtp_port = 587
-smtp_user = "your-email@gmail.com"
-smtp_password = "your-16-char-app-password"
-from_addr = "your-email@gmail.com"
-
 # Server settings
 [server]
 enableStaticServing = true
 ```
 
+**Environment variables to set:**
+```bash
+export GEX_TELEGRAM_BOT_TOKEN="YOUR_BOT_TOKEN"
+export GEX_TELEGRAM_CHAT_ID="YOUR_CHAT_ID"
+export GEX_SMTP_USER="your-email@gmail.com"  # optional
+export GEX_SMTP_PASSWORD="your-app-password"  # optional
+```
+
 ## Migration Checklist
 
-- [ ] Remove `email.use_ssl` from config
-- [ ] Remove `email.link_base` from config
-- [ ] Remove `telegram.bot_token` from config
-- [ ] Remove `telegram.chat_id` from config
-- [ ] Add environment variables or secrets for Telegram
-- [ ] Choose port 465 (SSL) or 587 (TLS) for email
-- [ ] Update `config.toml` with new values
+- [ ] Remove entire `[email]` section from config.toml
+- [ ] Remove `telegram.bot_token` from config.toml
+- [ ] Remove `telegram.chat_id` from config.toml
+- [ ] Remove `email.use_ssl` from config.toml (already done)
+- [ ] Remove `email.link_base` from config.toml (already done)
+- [ ] Add environment variables for Telegram
+- [ ] Optionally add environment variables for email
 - [ ] Restart Streamlit to apply changes
