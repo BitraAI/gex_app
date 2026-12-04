@@ -124,8 +124,10 @@ def generate_telegram_alerts() -> list[str]:
     Returns a list of alert strings (max 5) for symbols that meet the criteria.
     Only sends alerts during US market hours (09:30-16:00 ET, Mon-Fri).
     """
+    logger.info("DEBUG: generate_telegram_alerts called!")
     # Only generate alerts during market hours
     if not is_market_open():
+        logger.info("DEBUG: Market not open, skipping alerts")
         return []
 
     alerts: list[str] = []
