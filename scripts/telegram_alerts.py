@@ -80,11 +80,11 @@ def _get_alert_state() -> dict:
 def _get_kronos_forecasts_cache() -> dict:
     """Get or create the Kronos forecasts cache from session state."""
     s = st.session_state
-    logger.info(f"DEBUG: _get_kronos_forecasts_cache called")
+    logger.error(f"DEBUG: _get_kronos_forecasts_cache called")
     cache_key = 'kronos_forecasts_cache'
-    logger.info(f"DEBUG: '{cache_key}' in s: {cache_key in s}")
+    logger.error(f"DEBUG: '{cache_key}' in s: {cache_key in s}")
     if cache_key not in s:
-        logger.info(f"DEBUG: Initializing {cache_key}")
+        logger.error(f"DEBUG: Initializing {cache_key}")
         s[cache_key] = {}
     return s[cache_key]
 
@@ -124,10 +124,10 @@ def generate_telegram_alerts() -> list[str]:
     Returns a list of alert strings (max 5) for symbols that meet the criteria.
     Only sends alerts during US market hours (09:30-16:00 ET, Mon-Fri).
     """
-    logger.info("DEBUG: generate_telegram_alerts called!")
+    logger.error("DEBUG: generate_telegram_alerts called!")
     # Only generate alerts during market hours
     if not is_market_open():
-        logger.info("DEBUG: Market not open, skipping alerts")
+        logger.error("DEBUG: Market not open, skipping alerts")
         return []
 
     alerts: list[str] = []
@@ -212,27 +212,27 @@ def generate_telegram_alerts() -> list[str]:
 
                 # Get Kronos forecast for this ticker
                 kronos_forecasts = _get_kronos_forecasts_cache()
-                logger.info(f"DEBUG: Ticker {t_upper}, forecasts_cache has {len(kronos_forecasts)} entries")
+                logger.error(f"DEBUG: Ticker {t_upper}, forecasts_cache has {len(kronos_forecasts)} entries")
 
                 kronos_forecast = None
                 if t_upper in kronos_forecasts:
-                    logger.info(f"DEBUG: Ticker {t_upper} found in cache")
+                    logger.error(f"DEBUG: Ticker {t_upper} found in cache")
                     forecast_data = kronos_forecasts[t_upper].get("forecast_df")
-                    logger.info(f"DEBUG: forecast_df is {forecast_data}, type: {type(forecast_data)}")
+                    logger.error(f"DEBUG: forecast_df is {forecast_data}, type: {type(forecast_data)}")
 
                     if forecast_data is not None and len(forecast_data) > 0:
                         pred_values = forecast_data[['close']].to_numpy().reshape(1, -1)
                         if pred_values.size > 0:
                             kronos_forecast = pred_values[0, -1]
-                            logger.info(f"DEBUG: Kronos forecast extracted: {kronos_forecast}")
+                            logger.error(f"DEBUG: Kronos forecast extracted: {kronos_forecast}")
 
                 # Format Kronos forecast if available
                 kronos_str = ""
                 if kronos_forecast is not None:
                     kronos_str = " | Kronos: $" + kronos_forecast.toFixed(2)
-                    logger.info(f"DEBUG: Kronos string: {kronos_str}")
+                    logger.error(f"DEBUG: Kronos string: {kronos_str}")
                 else:
-                    logger.info(f"DEBUG: No Kronos forecast available")
+                    logger.error(f"DEBUG: No Kronos forecast available")
 
                 alert = f"{gex_str} | {t_upper} | {spot:.2f} | BUY CALL {target_strike_call:.2f} @ {call_str}{kronos_str} | Exp: {exp_date}"
                 alerts.append(alert)
@@ -264,27 +264,27 @@ def generate_telegram_alerts() -> list[str]:
 
                 # Get Kronos forecast for this ticker
                 kronos_forecasts = _get_kronos_forecasts_cache()
-                logger.info(f"DEBUG: Ticker {t_upper} (PUT section), forecasts_cache has {len(kronos_forecasts)} entries")
+                logger.error(f"DEBUG: Ticker {t_upper} (PUT section), forecasts_cache has {len(kronos_forecasts)} entries")
 
                 kronos_forecast = None
                 if t_upper in kronos_forecasts:
-                    logger.info(f"DEBUG: Ticker {t_upper} found in cache (PUT section)")
+                    logger.error(f"DEBUG: Ticker {t_upper} found in cache (PUT section)")
                     forecast_data = kronos_forecasts[t_upper].get("forecast_df")
-                    logger.info(f"DEBUG: forecast_df is {forecast_data}, type: {type(forecast_data)}")
+                    logger.error(f"DEBUG: forecast_df is {forecast_data}, type: {type(forecast_data)}")
 
                     if forecast_data is not None and len(forecast_data) > 0:
                         pred_values = forecast_data[['close']].to_numpy().reshape(1, -1)
                         if pred_values.size > 0:
                             kronos_forecast = pred_values[0, -1]
-                            logger.info(f"DEBUG: Kronos forecast extracted: {kronos_forecast}")
+                            logger.error(f"DEBUG: Kronos forecast extracted: {kronos_forecast}")
 
                 # Format Kronos forecast if available
                 kronos_str = ""
                 if kronos_forecast is not None:
                     kronos_str = " | Kronos: $" + kronos_forecast.toFixed(2)
-                    logger.info(f"DEBUG: Kronos string: {kronos_str}")
+                    logger.error(f"DEBUG: Kronos string: {kronos_str}")
                 else:
-                    logger.info(f"DEBUG: No Kronos forecast available")
+                    logger.error(f"DEBUG: No Kronos forecast available")
 
                 alert = f"{gex_str} | {t_upper} | {spot:.2f} | BUY PUT {target_strike_put:.2f} @ {put_str}{kronos_str} | Exp: {exp_date}"
                 alerts.append(alert)
