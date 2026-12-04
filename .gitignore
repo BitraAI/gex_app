@@ -6,8 +6,8 @@
 # Node artifacts — the app is pure Python; the only JS dependency is the
 # vendored _lwc_lib.js served from static/. Remove package.json with it
 # if you ever need DOMPurify/jsdom test tooling again: npm install.
-node_modules/
 __pycache__/
 .venv
-kronos_model/*
-kronos_tokenizer/*
+model/kronos_model/
+model/kronos_tokenizer/
+candles/

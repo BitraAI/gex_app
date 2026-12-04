@@ -8,14 +8,15 @@ import pandas as pd
 from schwab import auth
 from schwab.client import AsyncClient
 
+from scripts._utils import load_json, save_json, to_json
+
 from scripts.config import (
     CLIENT_ID,
     CLIENT_SECRET,
     TOKEN_PATH,
 )
-from scripts._utils import to_json as _to_json, load_json, save_json
 
-CANDLE_CACHE_DIR = Path.home() / ".local" / "share" / "gex_app" / "candles"
+CANDLE_CACHE_DIR = Path(__file__).parent.parent / "candles"
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +32,7 @@ def _token_loader() -> dict[str, Any]:
 
 
 def _token_writer(token: dict[str, Any], *args: Any, **kwargs: Any) -> None:
+    from scripts._utils import load_json, save_json
     save_json(TOKEN_PATH, token, secure=True)
 
 
@@ -111,6 +113,7 @@ async def fetch_option_chain(
     include_quotes: bool = True,
 ) -> dict[str, Any]:
     from datetime import date, timedelta
+    from scripts._utils import to_json
     today = date.today()
     if from_date is None:
         from_date = today.isoformat()
@@ -130,7 +133,7 @@ async def fetch_option_chain(
             from_date=date.fromisoformat(from_date),
             to_date=date.fromisoformat(to_date),
         )
-        return _to_json(resp)
+        return to_json(resp)
     except Exception as e:
         logger.warning("fetch_option_chain failed for %s: %s", symbol, e)
         raise
@@ -139,12 +142,13 @@ async def fetch_option_chain(
 async def fetch_quotes(
     client: AsyncClient, symbols: list[str]
 ) -> dict[str, Any]:
+    from scripts._utils import to_json
     try:
         result = await client.get_quotes(symbols)
         if isinstance(result, dict):
             pass
         else:
-            result = _to_json(result) or {}
+            result = to_json(result) or {}
         if not isinstance(result, dict):
             return {}
         return result
@@ -156,9 +160,10 @@ async def fetch_quotes(
 async def _extract_from_quote(
     client: AsyncClient, symbol: str, field: str
 ) -> float:
+    from scripts._utils import to_json
     try:
         resp = await client.get_quotes([symbol])
-        resp = _to_json(resp)
+        resp = to_json(resp)
         if not isinstance(resp, dict):
             return 0.0
         qd = resp.get(symbol, {}) or {}
@@ -184,6 +189,7 @@ _rate_yield_cache: dict[str, tuple[float, float]] = {}
 
 async def get_yield(client: AsyncClient, symbol: str) -> float:
     """Get dividend yield for a symbol from Schwab API (cached ~1 h)."""
+    from scripts._utils import load_json, save_json
     now = time.time()
     cached = _rate_yield_cache.get(symbol)
     if cached is not None and cached[0] > now:
@@ -198,6 +204,7 @@ async def get_interest_rate(client: AsyncClient) -> float:
 
     Tries SGOV, then BIL, then SHV; the first fund with a usable yield
     wins.  Falls back to 5%."""
+    from scripts._utils import to_json
     now = time.time()
     cached = _rate_cache.get("r")
     if cached is not None and cached[0] > now:
@@ -206,7 +213,7 @@ async def get_interest_rate(client: AsyncClient) -> float:
     for sym in ("SGOV", "BIL", "SHV"):
         try:
             resp = await client.get_quotes([sym])
-            resp = _to_json(resp)
+            resp = to_json(resp)
             if not isinstance(resp, dict):
                 continue
             qd = resp.get(sym, {}) or {}
@@ -223,10 +230,11 @@ async def get_interest_rate(client: AsyncClient) -> float:
 
 async def get_next_earnings_date(client: AsyncClient, symbol: str) -> Optional[str]:
     from datetime import datetime, timezone
+    from scripts._utils import to_json
     # 1. Try Schwab quote fundamental data
     try:
         resp = await client.get_quotes([symbol])
-        resp = _to_json(resp)
+        resp = to_json(resp)
         if isinstance(resp, dict):
             qd = resp.get(symbol, {}) or {}
             fund = qd.get("fundamental", {}) or {}
@@ -294,6 +302,7 @@ def historical_volatility(prices: list[float], length: int = 20) -> float:
     return math.sqrt(var) * math.sqrt(252 * length / (length - 1))
 
 
+# Consolidated TIMEFRAMES - shared between client.py and app_candlesticks.py
 TIMEFRAMES = {
     "1m":  {"label": "1m",  "minutes": 1,    "freq": "EVERY_MINUTE",       "ftype": "MINUTE", "ptype": "DAY",  "period": 3},
     "2m":  {"label": "2m",  "minutes": 2,    "freq": "EVERY_MINUTE",       "ftype": "MINUTE", "ptype": "DAY",  "period": 3},
@@ -304,7 +313,7 @@ TIMEFRAMES = {
     "4h":  {"label": "4h",  "minutes": 240,  "freq": "EVERY_THIRTY_MINUTES","ftype": "MINUTE", "ptype": "DAY",  "period": 10},
     "1d":  {"label": "1d",  "minutes": None, "freq": None,                  "ftype": "DAILY",  "ptype": "YEAR", "period": 1},
     "1w":  {"label": "1w",  "minutes": None, "freq": None,                  "ftype": "WEEKLY", "ptype": "YEAR", "period": 5},
-    "1month": {"label": "1M", "minutes": None, "freq": None,                "ftype": "MONTHLY","ptype": "YEAR", "period": 10},
+    "1M": {"label": "1M", "minutes": None, "freq": None,                "ftype": "MONTHLY","ptype": "YEAR", "period": 10},
     "233t": {"label": "233t", "minutes": None, "freq": "EVERY_MINUTE",       "ftype": "MINUTE", "ptype": "DAY",  "period": 3},
 }
 
@@ -370,7 +379,7 @@ async def fetch_price_history_intraday(
                 need_extended_hours_data=True,
             )
 
-        resp = _to_json(resp)
+        resp = to_json(resp)
         candles = resp.get("candles", []) if isinstance(resp, dict) else []
         result = []
         for c in candles:
@@ -509,7 +518,7 @@ async def fetch_price_history_daily(
             frequency=1,
             need_extended_hours_data=True,
         )
-        resp = _to_json(resp)
+        resp = to_json(resp)
         candles = resp.get("candles", []) if isinstance(resp, dict) else []
         result = []
         for c in candles:
@@ -634,7 +643,7 @@ async def get_20d_rv(client: AsyncClient, symbol: str, length: int = 20) -> floa
             frequency=client.PriceHistory.Frequency.DAILY,
             need_extended_hours_data=True,
         )
-        resp = _to_json(resp)
+        resp = to_json(resp)
         candles = resp.get("candles", []) if isinstance(resp, dict) else []
         if len(candles) < length + 1:
             return 0.0

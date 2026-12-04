@@ -139,8 +139,6 @@ def is_market_open() -> bool:
         return False
     return True
 
-import pandas as pd
-
 
 def to_json(resp: Any) -> Any:
     """Convert a Schwab response object to a dict if possible."""

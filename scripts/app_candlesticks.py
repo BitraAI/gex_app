@@ -41,29 +41,16 @@ def render_candlesticks_frag():
     # Title row: tab title on the left, Support/Resistance levels in center, Net Flow and Flow Ratio on the right.
     atm_svc = s.get("atm_option_service")
     _sym = s.get("symbol", "SPY").upper().lstrip("$")
-    
+
     # Get analytics from cache to extract Support/Resistance values
     # (OI + Vol composite levels from flow.py's analytics cache)
     _ticker_ana = _ticker_analytics_cache.get(_sym) or {}
 
     oi_vol_support = _ticker_ana.get("oi_vol_support")
     oi_vol_resistance = _ticker_ana.get("oi_vol_resistance")
-    
-    # Get Net Flow and Flow Ratio if ATM service is available
-    net_flow = 0.0
-    flow_ratio = 0.0
-    if atm_svc and _sym in atm_svc.tracked_tickers():
-        try:
-            net_flow, flow_ratio, _, _, _ = atm_svc.get_ticker_net_flow(_sym)
-        except Exception:
-            net_flow = 0.0
-            flow_ratio = 0.0
-    else:
-        net_flow = 0.0
-        flow_ratio = 0.0
-        
-    nf_color = "green" if net_flow > 0 else ("red" if net_flow < 0 else "#666")
-    fr_color = "green" if flow_ratio > 0.70 else ("red" if flow_ratio < 0.30 else "#666")
+
+    # Chart status indicator
+    _status = None
     
     # Build Support/Resistance display text — OI + Vol composite levels
     # (highest-scoring strike of OI x 0.30 + Volume x 0.70 per strike)
@@ -84,10 +71,6 @@ def render_candlesticks_frag():
         '<div style="flex:1;min-width:200px;text-align:center;">'
         f'<span style="color:#666;">{all_support_resistance}</span>'
         '</div>'
-        '<div style="display:flex;gap:16px;font-size:0.9rem;">'
-        f'<span style="color:{nf_color};">Net Flow: {net_flow:,.0f}</span>'
-        f'<span style="color:{fr_color};">Flow Ratio: {flow_ratio:.2f}</span>'
-        '</div>'
         '</div>',
         unsafe_allow_html=True,
     )
@@ -97,10 +80,10 @@ def render_candlesticks_frag():
     with candles_container:
         # Only show historical data, no live streaming controls
         symbol = s.get("symbol", "SPY")
-        
+
         # Create row layout for controls - timeframe and indicators on same row
         row1, row2 = st.columns([1, 3])
-        
+
         with row1:
             timeframe = st.selectbox("Timeframe", list(TIMEFRAMES.keys()), index=2, label_visibility="collapsed", width=100)
         
@@ -123,7 +106,7 @@ def render_candlesticks_frag():
             _probe = pd.DataFrame()
         forced_refresh = False
         if not _probe.empty:
-            last_bar_dt = pd.Timestamp(int(_probe["datetime"].iloc[-1]), unit="ms", tz="UTC")
+            last_bar_dt = pd.to_datetime(_probe["datetime"].iloc[-1], unit='ms', utc=True)
             now_dt = pd.Timestamp.now(tz="UTC")
             tf_minutes = (client_mod.TIMEFRAMES.get(timeframe) or {}).get("minutes")
             if tf_minutes is None:

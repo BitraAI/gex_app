@@ -10,7 +10,6 @@ import pandas as pd
 from schwab.streaming import StreamClient
 
 from scripts._constants import MAX_BAR_ROWS
-from scripts._utils import infer_trade_direction
 
 
 class StreamingService:
@@ -188,6 +187,7 @@ class StreamingService:
         self._last_direction = direction
 
     def _infer_dir(self, price: float) -> str:
+        from scripts._utils import infer_trade_direction
         return infer_trade_direction(
             price, self._bid_price, self._ask_price,
             self._prev_price, self._last_direction,

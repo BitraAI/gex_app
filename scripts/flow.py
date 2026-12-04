@@ -33,6 +33,9 @@ _last_recompute_ts: dict[str, float] = {}  # last wall recompute time (monotonic
 _last_full_recompute_ts: dict[str, float] = {}  # last full recompute time (monotonic)
 _strike_inc: dict[str, float] = {}       # known strike increment per ticker
 
+# Kronos forecast cache: stores forecast DataFrame and summary per ticker
+kronos_forecasts_cache: dict[str, dict] = {}
+
 # GEX wall stability: consecutive wall refreshes where the wall strike held
 # the same value.  A wall counts as STABLE only after it survived
 # _WALL_STABLE_REFRESHES consecutive unchanged refreshes — a wall that
@@ -107,11 +110,22 @@ if "kronos_forecast_summary" not in st.session_state:
 if "_kronos_update_ts" not in st.session_state:
     st.session_state["_kronos_update_ts"] = 0.0
 
+def _kronos_device() -> str:
+    """Preferred torch device for Kronos inference (GPU when present)."""
+    try:
+        import torch
+        return "cuda:0" if torch.cuda.is_available() else "cpu"
+    except Exception:
+        return "cpu"
+
+
 # Initialize Kronos forecaster if not exists
 if "kronos_forecaster" not in st.session_state:
     logger.info("[Flow module] Initializing Kronos forecaster in session state")
-    from scripts.kronos_forecaster import KronosForecaster
-    st.session_state["kronos_forecaster"] = KronosForecaster()
+    from model import Kronos, KronosTokenizer, KronosPredictor
+    tokenizer = KronosTokenizer.from_pretrained('/home/spark_admin/gex_app/model/kronos_tokenizer')
+    model = Kronos.from_pretrained('/home/spark_admin/gex_app/model/kronos_model')
+    st.session_state["kronos_forecaster"] = KronosPredictor(model, tokenizer, device=_kronos_device(), max_context=512)
     logger.info("[Flow module] Kronos forecaster initialized successfully")
 
 
@@ -704,17 +718,24 @@ def maybe_refresh_walls() -> None:
 
 def _update_kronos_forecast() -> None:
     """Update Kronos forecast every 5 minutes during market hours."""
-    from scripts.kronos_forecaster import KronosForecaster
+    from model import KronosPredictor
     import pandas as pd
     from pathlib import Path
 
     s = st.session_state
     _time_mod = __import__("time")
 
+    # Throttle regardless of outcome: a missing-data or inference failure must
+    # not retrigger the (expensive) forecast on every rerun.
+    s["_kronos_update_ts"] = _time_mod.time()
+
     # Initialize forecaster if not exists
     if "kronos_forecaster" not in s or not s.get("kronos_forecaster"):
         logger.info("[_update_kronos_forecast] Initializing Kronos forecaster")
-        s["kronos_forecaster"] = KronosForecaster()
+        from model import Kronos, KronosTokenizer
+        tokenizer = KronosTokenizer.from_pretrained('/home/spark_admin/gex_app/model/kronos_tokenizer')
+        model = Kronos.from_pretrained('/home/spark_admin/gex_app/model/kronos_model')
+        s["kronos_forecaster"] = KronosPredictor(model, tokenizer, device=_kronos_device(), max_context=512)
 
     forecaster = s.get("kronos_forecaster")
     if not forecaster:
@@ -728,8 +749,10 @@ def _update_kronos_forecast() -> None:
         logger.info("[_update_kronos_forecast] Current time is outside market hours (after-hours or pre-market)")
 
     try:
-        # Load historical data from parquet file
-        CANDLE_CACHE_DIR = Path.home() / ".local" / "share" / "gex_app" / "candles"
+        # Historical candles are written by scripts/client.py to the repo-level
+        # ``candles/`` directory (see CANDLE_CACHE_DIR there).  Keep the two in
+        # sync so forecasts can actually find the parquet files.
+        CANDLE_CACHE_DIR = Path(__file__).resolve().parent.parent / "candles"
 
         # Get all tracked tickers
         ticker_history = s.get("ticker_history", [])
@@ -795,7 +818,7 @@ def _update_kronos_forecast() -> None:
             logger.info(f"[_update_kronos_forecast] Using {len(historical_df)} bars for {ticker}")
 
             # Generate forecast
-            forecast_df, forecast_conf = forecaster.generate_forecast(
+            forecast_list, forecast_conf = forecaster.generate_forecast(
                 historical_df,
                 pred_len=pred_len,
                 lookback=lookback,
@@ -804,18 +827,16 @@ def _update_kronos_forecast() -> None:
                 top_p=top_p
             )
 
-            if forecast_df is not None and forecast_conf is not None:
+            if forecast_list is not None and forecast_conf is not None:
                 # Store forecast per ticker
-                forecast_summary = forecaster.get_forecast_summary()
+                forecast_summary = forecaster.get_forecast_summary(forecast_list, historical_df, sample_count)
                 s["kronos_forecasts_cache"][ticker] = {
-                    "forecast_df": forecast_df,
+                    "forecast_df": forecast_list,
                     "forecast_summary": forecast_summary
                 }
                 if forecast_summary:
                     logger.info(f"[_update_kronos_forecast] ✓ Forecast updated for {ticker}: "
-                              f"change_pct={forecast_summary.get('change_pct', 0):.2f}%, "
-                              f"Upside Prob={forecast_summary.get('upside_probability', 0):.1%}, "
-                              f"Vol Amp={forecast_summary.get('volatility_amplification', 0):.1%}")
+                              f"change_pct={forecast_summary.get('change_pct', 0):.2f}%")
                 else:
                     logger.warning(f"[_update_kronos_forecast] ✓ Forecast data generated for {ticker} but summary is None")
             else:
@@ -1112,6 +1133,19 @@ def render_atm_order_flow_grid():
 
     update_flow_cache()
 
+    # Periodic Monte-Carlo refresh (default every 5 minutes, market hours only).
+    _now = _time_mod.time()
+    if (
+        s.get("kronos_enabled", False)
+        and s.get("kronos_forecaster")
+        and is_market_open()
+        and (_now - s.get("_kronos_update_ts", 0.0)) >= _KRONOS_UPDATE_INTERVAL
+    ):
+        try:
+            _update_kronos_forecast()
+        except Exception as _kronos_exc:  # never let forecasting break the grid
+            logger.warning("[Kronos] periodic forecast refresh failed: %s", _kronos_exc)
+
     # Manual refresh button for Kronos forecast
     if st.button("🔄 Refresh Kronos Forecast", help="Manually refresh the Monte Carlo forecast"):
         try:
@@ -1120,8 +1154,10 @@ def render_atm_order_flow_grid():
             # Initialize Kronos forecaster if not exists
             if "kronos_forecaster" not in s or not s.get("kronos_forecaster"):
                 logger.info("[Manual Refresh] Initializing Kronos forecaster")
-                from scripts.kronos_forecaster import KronosForecaster
-                s["kronos_forecaster"] = KronosForecaster()
+                from model import Kronos, KronosTokenizer
+                tokenizer = KronosTokenizer.from_pretrained('/home/spark_admin/gex_app/model/kronos_tokenizer')
+                model = Kronos.from_pretrained('/home/spark_admin/gex_app/model/kronos_model')
+                s["kronos_forecaster"] = KronosPredictor(model, tokenizer, device=_kronos_device(), max_context=512)
                 logger.info("[Manual Refresh] Kronos forecaster initialized successfully")
 
             # Initialize session state if not exists
@@ -1175,39 +1211,12 @@ def render_atm_order_flow_grid():
                 # Spot-cell zone coloring (_spot_cell_colorer).
                 "_put_wall": put_wall_val,
                 "_call_wall": call_wall_val,
-                "Upside Probability": 0.0,
-                "Volatility Amplification": 0.0
             })
 
             # Get per-ticker analytics cache for OI + Vol Support/Resistance
             _ticker_ana = _ticker_analytics_cache.get(t_upper.split(":")[0]) or {}
             rows[-1]["OI + Vol Support"] = _ticker_ana.get("oi_vol_support")
             rows[-1]["OI + Vol Resistance"] = _ticker_ana.get("oi_vol_resistance")
-
-            # Get Kronos forecast data for the ticker
-            _kronos_enabled = s.get("kronos_enabled", False)
-            logger.info(f"[ATM Order Flow Grid] Ticker: {t_upper}, Kronos enabled: {_kronos_enabled}")
-            if _kronos_enabled:
-                # Get forecasts cache for all tickers
-                _kronos_forecasts_cache = s.get("kronos_forecasts_cache", {})
-                logger.info(f"[ATM Order Flow Grid] Cache keys: {list(_kronos_forecasts_cache.keys())}, ticker: {t_upper}")
-
-                _kronos_forecast_summary = _kronos_forecasts_cache.get(t_upper, {}).get("forecast_summary")
-                logger.info(f"[ATM Order Flow Grid] Forecast summary for {t_upper}: {_kronos_forecast_summary}")
-
-                if _kronos_forecast_summary:
-                    # Upside Probability: confidence that price in 30 minutes will be higher than last known price
-                    upside_probability = _kronos_forecast_summary.get("upside_probability", 0.0)
-                    # Volatility Amplification: probability that predicted volatility will exceed recent historical volatility
-                    volatility_amplification = _kronos_forecast_summary.get("volatility_amplification", 0.0)
-                    rows[-1]["Upside Probability"] = upside_probability
-                    rows[-1]["Volatility Amplification"] = volatility_amplification
-                    logger.info(f"[ATM Order Flow Grid] Upside Probability: {upside_probability}, Volatility Amplification: {volatility_amplification}")
-                else:
-                    # Fallback to default values
-                    rows[-1]["Upside Probability"] = 0.0
-                    rows[-1]["Volatility Amplification"] = 0.0
-                    logger.warning(f"[ATM Order Flow Grid] No forecast found for {t_upper}, using defaults")
 
     if not rows:
         st.info("No tickers tracked yet. Add tickers on the main GammaEx page first.")
@@ -1226,7 +1235,6 @@ def render_atm_order_flow_grid():
          r.get("OI + Vol Support"), r.get("OI + Vol Resistance"),
          r.get("Has Institutional"),
           r.get("Spot"), r.get("_put_wall"), r.get("_call_wall"),
-          r.get("Upside Probability"), r.get("Volatility Amplification"),
           tuple(sorted((_wall_stability.get(r["Ticker"]) or {}).items())))
         for r in rows
     )
@@ -1293,8 +1301,6 @@ def render_atm_order_flow_grid():
         ("Resistance", "right", None, None, None, None),
         ("OI + Vol Support", "right", lambda v: f"${v:,.2f}" if v is not None else "", None, None, None),
         ("OI + Vol Resistance", "right", lambda v: f"${v:,.2f}" if v is not None else "", None, None, None),
-        ("Upside Probability", "right", lambda v: f"{v:.1%}" if v is not None else "", None, None, None),
-        ("Volatility Amplification", "right", lambda v: f"{v:.1%}" if v is not None else "", None, None, None),
     ]
 
     thead = ""
@@ -1312,13 +1318,7 @@ def render_atm_order_flow_grid():
             align = col[1]
             fmt = col[2]
             colorer = col[3] if len(col) > 3 else None
-            if name == "Upside Probability":
-                v = r[name]
-                text = f"{v:.1%}" if v is not None else ""
-            elif name == "Volatility Amplification":
-                v = r[name]
-                text = f"{v:.1%}" if v is not None else ""
-            elif fmt:
+            if fmt:
                 text = fmt(r[name])
             else:
                 text = str(r[name]) if r[name] is not None else ""
@@ -1332,14 +1332,11 @@ def render_atm_order_flow_grid():
     table_html = (
         '<div class="flow-grid-wrap">'
         '<table class="flow-grid">'
-        # Explicit column widths: proportional split across 9 columns
-        # (removed Call Price, Put Price, Kronos Forecast, Net Flow, and Flow Ratio columns).
+        # Explicit column widths: equal split across the 7 visible columns.
         '<colgroup>'
-        '<col style="width:7%"><col style="width:7%"><col style="width:7%">'
-        '<col style="width:7%"><col style="width:7%">'
-        '<col style="width:7%"><col style="width:7%">'
-        '<col style="width:7%"><col style="width:7%">'
-        '<col style="width:7%"><col style="width:7%">'
+        '<col style="width:14.2%"><col style="width:14.2%"><col style="width:14.2%">'
+        '<col style="width:14.2%"><col style="width:14.2%">'
+        '<col style="width:14.2%"><col style="width:14.2%">'
         '</colgroup>'
         f"<thead><tr>{thead}</tr></thead>"
         f"<tbody>{''.join(tbody)}</tbody>"
@@ -1410,53 +1407,4 @@ def _maybe_send_telegram_alerts() -> None:
             telegram_alerts.send_telegram_alerts(alerts)
     except ImportError:
         # telegram_alerts not available, silently skip
-                    # Upside Probability: confidence that price in 30 minutes will be higher than last known price
-                    upside_probability = _kronos_forecast_summary.get("upside_probability", 0.0)
-                    # Volatility Amplification: probability that predicted volatility will exceed recent historical volatility
-                    volatility_amplification = _kronos_forecast_summary.get("volatility_amplification", 0.0)
-                    rows[-1]["Upside Probability"] = upside_probability
-                    rows[-1]["Volatility Amplification"] = volatility_amplification
-                    logger.info(f"[ATM Order Flow Grid] Upside Probability: {upside_probability}, Volatility Amplification: {volatility_amplification}")
-
-    """Update Kronos forecast every 5 minutes during market hours.
-
-    Uses Monte Carlo sampling (5 independent sample paths) to generate probabilistic
-    forecasts. Updates include:
-    - Upside Probability: confidence that price in 30 minutes will be higher than last known price
-    - Volatility Amplification: probability that predicted volatility will exceed recent historical volatility
-    - Change %: expected price change over the prediction period
-
-    Forecast parameters:
-    - Timeframe: 5 minutes
-    - Lookback window: 240 bars (2 hours)
-    - Prediction length: 120 bars (30 minutes)
-    - Sample count: 5 independent paths (Monte Carlo)
-    - Update frequency: Every 5 minutes during market hours
-    - Historical data source: ~/.local/share/gex_app/candles/{ticker}_5m.parquet
-
-    The forecast flows through kronos_forecast_summary → session state → Order Flow grid display.
-    """
-
-    """Render the ATM Order Flow as an HTML table (mirrors the style of the
-    main app's Options Data table): one row per tracked ticker with
-    Bullish / Bearish flow, a coloured Status cell, and formatted numbers.
-
-    Displays Kronos forecast metrics for each ticker:
-    - Upside Probability: confidence that price in 30 minutes will be higher than last known price
-    - Volatility Amplification: probability that predicted volatility will exceed recent historical volatility
-
-    Features:
-    - Manual forecast refresh button to trigger Monte Carlo forecast updates
-    - Auto-refresh every 5 minutes during market hours
-    - Uses 5m parquet files as primary historical data source
-    - Fallback to 1m or 1d parquet files if 5m data is unavailable
-
-    Used by the Order Flow tab in the main app (wrapped in a refresh fragment).
-    The legend and CSS style are rendered separately via
-    ``render_flow_legend_and_style`` so they are not re-injected every tick.
-
-    A plain HTML table (via ``st.markdown``) is used instead of
-    ``st.dataframe`` because Streamlit's dataframe draws its headers on a
-    canvas, which cannot wrap them; ``table-layout: fixed`` + wrapping
-    headers keep all columns visible.
-    """
+        pass

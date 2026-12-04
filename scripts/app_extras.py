@@ -416,11 +416,11 @@ def render_unusual_trades():
 
     scope = st.radio(
         "Scope",
-        ["All tracked tickers", "Current ticker only"],
+        ["All tickers", "Current ticker"],
         horizontal=True,
         key="uw_scope",
     )
-    if scope == "All tracked tickers":
+    if scope == "All tickers":
         tickers = list(s.get("ticker_history", []))
     else:
         tickers = [s.get("symbol", "")] if s.get("symbol") else []
@@ -449,7 +449,7 @@ def render_unusual_trades():
         value=True,
         key="uw_auto",
     )
-    run = st.button("Run scan now", type="primary", key="run_uw_scan")
+    run = st.button("Run Scan", type="primary", key="run_uw_scan")
 
     last_t = s.get("_uw_last_scan_time", 0)
     stale = (time.time() - last_t) > (_UW_CHAIN_CACHE_TTL - 2)

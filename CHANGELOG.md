@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Removed
+- **Upside Probability** and **Volatility Amplification** metrics/columns: removed from the Order Flow grid, the candlestick header, `KronosPredictor.get_forecast_summary()`, and the documentation.
+
 ### Added
 - **Exponential Envelopes indicator** with dynamic color coding based on trend direction - up line (cyan if rising, pink if falling), down line (green if rising, red if falling)
 - **Andean Squeeze indicator** - momentum indicator combining Andean Oscillator with Squeeze detection
