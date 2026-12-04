@@ -80,9 +80,13 @@ def _get_alert_state() -> dict:
 def _get_kronos_forecasts_cache() -> dict:
     """Get or create the Kronos forecasts cache from session state."""
     s = st.session_state
-    if "kronos_forecasts_cache" not in s:
-        s["kronos_forecasts_cache"] = {}
-    return s["kronos_forecasts_cache"]
+    logger.info(f"DEBUG: _get_kronos_forecasts_cache called")
+    cache_key = 'kronos_forecasts_cache'
+    logger.info(f"DEBUG: '{cache_key}' in s: {cache_key in s}")
+    if cache_key not in s:
+        logger.info(f"DEBUG: Initializing {cache_key}")
+        s[cache_key] = {}
+    return s[cache_key]
 
 
 def _is_alert_needed(symbol: str, signal_type: str) -> bool:
@@ -206,18 +210,27 @@ def generate_telegram_alerts() -> list[str]:
 
                 # Get Kronos forecast for this ticker
                 kronos_forecasts = _get_kronos_forecasts_cache()
+                logger.info(f"DEBUG: Ticker {t_upper}, forecasts_cache has {len(kronos_forecasts)} entries")
+
                 kronos_forecast = None
                 if t_upper in kronos_forecasts:
+                    logger.info(f"DEBUG: Ticker {t_upper} found in cache")
                     forecast_data = kronos_forecasts[t_upper].get("forecast_df")
+                    logger.info(f"DEBUG: forecast_df is {forecast_data}, type: {type(forecast_data)}")
+
                     if forecast_data is not None and len(forecast_data) > 0:
                         pred_values = forecast_data[['close']].to_numpy().reshape(1, -1)
                         if pred_values.size > 0:
                             kronos_forecast = pred_values[0, -1]
+                            logger.info(f"DEBUG: Kronos forecast extracted: {kronos_forecast}")
 
                 # Format Kronos forecast if available
                 kronos_str = ""
                 if kronos_forecast is not None:
                     kronos_str = " | Kronos: $" + kronos_forecast.toFixed(2)
+                    logger.info(f"DEBUG: Kronos string: {kronos_str}")
+                else:
+                    logger.info(f"DEBUG: No Kronos forecast available")
 
                 alert = f"{gex_str} | {t_upper} | {spot:.2f} | BUY CALL {target_strike_call:.2f} @ {call_str}{kronos_str} | Exp: {exp_date}"
                 alerts.append(alert)
@@ -249,18 +262,27 @@ def generate_telegram_alerts() -> list[str]:
 
                 # Get Kronos forecast for this ticker
                 kronos_forecasts = _get_kronos_forecasts_cache()
+                logger.info(f"DEBUG: Ticker {t_upper} (PUT section), forecasts_cache has {len(kronos_forecasts)} entries")
+
                 kronos_forecast = None
                 if t_upper in kronos_forecasts:
+                    logger.info(f"DEBUG: Ticker {t_upper} found in cache (PUT section)")
                     forecast_data = kronos_forecasts[t_upper].get("forecast_df")
+                    logger.info(f"DEBUG: forecast_df is {forecast_data}, type: {type(forecast_data)}")
+
                     if forecast_data is not None and len(forecast_data) > 0:
                         pred_values = forecast_data[['close']].to_numpy().reshape(1, -1)
                         if pred_values.size > 0:
                             kronos_forecast = pred_values[0, -1]
+                            logger.info(f"DEBUG: Kronos forecast extracted: {kronos_forecast}")
 
                 # Format Kronos forecast if available
                 kronos_str = ""
                 if kronos_forecast is not None:
                     kronos_str = " | Kronos: $" + kronos_forecast.toFixed(2)
+                    logger.info(f"DEBUG: Kronos string: {kronos_str}")
+                else:
+                    logger.info(f"DEBUG: No Kronos forecast available")
 
                 alert = f"{gex_str} | {t_upper} | {spot:.2f} | BUY PUT {target_strike_put:.2f} @ {put_str}{kronos_str} | Exp: {exp_date}"
                 alerts.append(alert)
