@@ -184,11 +184,11 @@ The server is configured in the project's `opencode.json`:
 }
 ```
 
-**Location:** `/home/spark_admin/gex_app/opencode.json`
+**Location:** `gex_app/opencode.json`
 
 **To configure:**
 ```bash
-cd /home/spark_admin/gex_app
+cd gex_app
 opencode mcp add gex-app --url http://localhost:8001/mcp
 ```
 

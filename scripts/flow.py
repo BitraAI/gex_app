@@ -1147,7 +1147,7 @@ def render_atm_order_flow_grid():
             logger.warning("[Kronos] periodic forecast refresh failed: %s", _kronos_exc)
 
     # Manual refresh button for Kronos forecast
-    if st.button("🔄 Refresh Kronos Forecast", help="Manually refresh the Monte Carlo forecast"):
+    if st.button("🔄 Refresh Kronos Forecast", help="Manually refresh Kronos forecast"):
         try:
             s = st.session_state
 
@@ -1218,6 +1218,23 @@ def render_atm_order_flow_grid():
             rows[-1]["OI + Vol Support"] = _ticker_ana.get("oi_vol_support")
             rows[-1]["OI + Vol Resistance"] = _ticker_ana.get("oi_vol_resistance")
 
+            # Get Kronos prediction for this ticker
+            kronos_forecasts = s.get("kronos_forecasts_cache", {})
+            if t_upper in kronos_forecasts:
+                forecast_data = kronos_forecasts[t_upper].get("forecast_df")
+                if forecast_data is not None and len(forecast_data) > 0:
+                    # Extract the latest prediction value: pred_df[['close']].to_numpy().reshape(1, -1)
+                    pred_values = forecast_data[['close']].to_numpy().reshape(1, -1)
+                    if pred_values.size > 0:
+                        latest_pred = pred_values[0, -1]  # Get the last prediction value
+                        rows[-1]["Kronos Forecast"] = latest_pred
+                    else:
+                        rows[-1]["Kronos Forecast"] = None
+                else:
+                    rows[-1]["Kronos Forecast"] = None
+            else:
+                rows[-1]["Kronos Forecast"] = None
+
     if not rows:
         st.info("No tickers tracked yet. Add tickers on the main GammaEx page first.")
         return
@@ -1232,6 +1249,7 @@ def render_atm_order_flow_grid():
          r["Expiration"],
          r["Support"], r["Resistance"],
          r.get("Net Flow"), r.get("Flow Ratio"),
+         r.get("Kronos Forecast"),
          r.get("OI + Vol Support"), r.get("OI + Vol Resistance"),
          r.get("Has Institutional"),
           r.get("Spot"), r.get("_put_wall"), r.get("_call_wall"),
@@ -1299,6 +1317,7 @@ def render_atm_order_flow_grid():
         ("Expiration", "center", lambda v: html.escape(format_expiration(v)) if v else "", None, None, None),
         ("Support", "right", None, None, None, None),
         ("Resistance", "right", None, None, None, None),
+        ("Kronos Forecast", "right", lambda v: f"${v:,.2f}" if v is not None else "", None, None, None),
         ("OI + Vol Support", "right", lambda v: f"${v:,.2f}" if v is not None else "", None, None, None),
         ("OI + Vol Resistance", "right", lambda v: f"${v:,.2f}" if v is not None else "", None, None, None),
     ]
@@ -1332,11 +1351,11 @@ def render_atm_order_flow_grid():
     table_html = (
         '<div class="flow-grid-wrap">'
         '<table class="flow-grid">'
-        # Explicit column widths: equal split across the 7 visible columns.
+        # Explicit column widths: equal split across the 8 visible columns.
         '<colgroup>'
-        '<col style="width:14.2%"><col style="width:14.2%"><col style="width:14.2%">'
-        '<col style="width:14.2%"><col style="width:14.2%">'
-        '<col style="width:14.2%"><col style="width:14.2%">'
+        '<col style="width:12.5%"><col style="width:12.5%"><col style="width:12.5%">'
+        '<col style="width:12.5%"><col style="width:12.5%">'
+        '<col style="width:12.5%"><col style="width:12.5%"><col style="width:12.5%">'
         '</colgroup>'
         f"<thead><tr>{thead}</tr></thead>"
         f"<tbody>{''.join(tbody)}</tbody>"

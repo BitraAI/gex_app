@@ -60,34 +60,57 @@ model = Kronos.from_pretrained('./model/kronos_model')
 # 3. Instantiate Predictor
 predictor = KronosPredictor(model, tokenizer, device="cuda:0", max_context=512)
 
-# 4. Prepare Input Data
-df = pd.read_parquet("./candles/SPY_5m.parquet")
-df['datetime'] = pd.to_datetime(df['datetime'], unit='ms')
-df['datetime'] = df['datetime'].dt.tz_localize('UTC').dt.tz_convert('US/Eastern')
 
-lookback = 240
-pred_len = 6
+def generate_prediction(ticker='SPY'):
+    """
+    Generate Kronos prediction for a given ticker.
+    
+    Args:
+        ticker (str): Ticker symbol (e.g., 'SPY', 'AAPL', 'TSLA')
+    
+    Returns:
+        pred_df: Prediction DataFrame
+    """
+    # 4. Prepare Input Data - Read parquet file for the selected ticker
+    parquet_path = f"./candles/{ticker}_5m.parquet"
+    df = pd.read_parquet(parquet_path)
+    df['datetime'] = pd.to_datetime(df['datetime'], unit='ms')
+    df['datetime'] = df['datetime'].dt.tz_localize('UTC').dt.tz_convert('US/Eastern')
+    
+    lookback = 240
+    pred_len = 6
+    
+    x_df = df[['open', 'high', 'low', 'close', 'volume']].iloc[-lookback:]
+    x_timestamp = df['datetime'].iloc[-lookback:]
+    last_timestamp = df['datetime'].iloc[-1]
+    # x_symbol = df['symbol'].iloc[-1]
+    
+    # Generate future timestamps
+    y_timestamp = pd.date_range(
+        start=last_timestamp + pd.Timedelta(minutes=5),
+        periods=pred_len,
+        freq='5min',
+        tz='US/Eastern'
+    )
+    
+    pred_df = predictor.predict(
+        df=x_df,
+        x_timestamp=x_timestamp,
+        y_timestamp=y_timestamp,
+        pred_len=pred_len,
+        T=1.0,
+        top_p=0.9,
+        sample_count=1,
+        verbose=True
+    )
+    
+    print(pred_df[['close']].to_numpy().reshape(1, -1))
+    return pred_df
 
-x_df = df[['open', 'high', 'low', 'close', 'volume']].iloc[-lookback:]
-x_timestamp = df['datetime'].iloc[-lookback:]
-last_timestamp = df['datetime'].iloc[-1]
-# x_symbol = df['symbol'].iloc[-1]
 
-# Generate future timestamps
-y_timestamp = pd.date_range(
-    start=last_timestamp + pd.Timedelta(minutes=5),
-    periods=pred_len,
-    freq='5min',
-    tz='US/Eastern'
-)
-
-pred_df = predictor.predict(
-    df=x_df,
-    x_timestamp=x_timestamp,
-    y_timestamp=y_timestamp,
-    pred_len=pred_len,
-    T=1.0,
-    top_p=0.9,
-    sample_count=1,
-    verbose=True
-)
+if __name__ == "__main__":
+    # Get ticker from command line or use default
+    import sys
+    ticker = sys.argv[1] if len(sys.argv) > 1 else 'SPY'
+    print(f"Generating prediction for {ticker}...")
+    generate_prediction(ticker)

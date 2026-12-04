@@ -525,13 +525,6 @@ def render_sidebar():
         st.session_state.show_itm = st.checkbox("Show ITM", True)
         st.session_state.show_otm = st.checkbox("Show OTM", True)
 
-        # Kronos forecast settings
-        st.markdown("&nbsp;")
-        st.markdown("### Kronos Forecast")
-        st.session_state.kronos_enabled = st.checkbox("Enable Kronos Forecast", value=True, help="Enable AI-powered Monte Carlo price predictions using Kronos model")
-        if st.session_state.get("kronos_enabled"):
-            st.caption("5-minute predictions with ATR normalization will run automatically during market hours.")
-
         _user = st.session_state.get("gex_user")
         if _user:
             st.markdown("&nbsp;")
