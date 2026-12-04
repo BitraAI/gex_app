@@ -39,7 +39,7 @@ _SWEEP_GAP = 10.0             # max gap between prints in one sweep cluster
 _SWEEP_MIN_PRINTS = 3         # prints required in a cluster to call a sweep
 _BLOCK_MIN_PREMIUM = 100_000  # single-print $ premium to call a block
 
-TICKER_HISTORY_FILE = os.path.expanduser("~/.local/share/gex_app/ticker_history.json")
+TICKER_HISTORY_FILE = os.path.join(os.path.dirname(__file__), "ticker_history.json")
 
 
 def _load_ticker_history() -> list[str]:
