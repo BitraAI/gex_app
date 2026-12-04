@@ -77,6 +77,14 @@ def _get_alert_state() -> dict:
     return s["_alert_state"]
 
 
+def _get_kronos_forecasts_cache() -> dict:
+    """Get or create the Kronos forecasts cache from session state."""
+    s = st.session_state
+    if "kronos_forecasts_cache" not in s:
+        s["kronos_forecasts_cache"] = {}
+    return s["kronos_forecasts_cache"]
+
+
 def _is_alert_needed(symbol: str, signal_type: str) -> bool:
     """True when this ticker+signal has no live alert yet.
 
@@ -197,7 +205,7 @@ def generate_telegram_alerts() -> list[str]:
                 call_str = f"{float(call_price):.2f}" if call_price is not None else "N/A"
 
                 # Get Kronos forecast for this ticker
-                kronos_forecasts = s.get("kronos_forecasts_cache", {})
+                kronos_forecasts = _get_kronos_forecasts_cache()
                 kronos_forecast = None
                 if t_upper in kronos_forecasts:
                     forecast_data = kronos_forecasts[t_upper].get("forecast_df")
@@ -240,7 +248,7 @@ def generate_telegram_alerts() -> list[str]:
                 put_str = f"{float(put_price):.2f}" if put_price is not None else "N/A"
 
                 # Get Kronos forecast for this ticker
-                kronos_forecasts = s.get("kronos_forecasts_cache", {})
+                kronos_forecasts = _get_kronos_forecasts_cache()
                 kronos_forecast = None
                 if t_upper in kronos_forecasts:
                     forecast_data = kronos_forecasts[t_upper].get("forecast_df")
