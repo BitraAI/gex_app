@@ -142,10 +142,12 @@ def generate_telegram_alerts() -> list[str]:
         tickers = [current_sym] + tickers
 
     for ticker in tickers:
+        print(f"DEBUG: Processing ticker: {ticker}", flush=True)
         if len(alerts) >= 5:
             break
 
         t_upper = _normalize_display_symbol(ticker)
+        print(f"DEBUG: Normalized ticker: {t_upper}", flush=True)
 
         # Get current data
         atm_svc = s.get("atm_option_service")
@@ -196,13 +198,16 @@ def generate_telegram_alerts() -> list[str]:
         #   - Spot < Put_Wall + (Strike_Spacing / 4)
         #   - Put Wall STABLE
         #   - net GEX > 0
+        print(f"DEBUG: Checking CALL condition - spot: {spot}, put_wall: {put_wall}, net_gex: {net_gex}", flush=True)
         _call_ok = (
             put_wall is not None
             and spot < put_wall + zone
             and _wall_is_stable(t_upper, "put")
             and net_gex is not None and net_gex > 0
         )
+        print(f"DEBUG: _call_ok = {_call_ok}", flush=True)
         if _call_ok:
+            print(f"DEBUG: Inside _call_ok block, checking _is_alert_needed", flush=True)
             if _is_alert_needed(t_upper, "call"):
                 # CALL mark at put_wall + spacing strike
                 target_strike_call = put_wall + spacing
