@@ -16,11 +16,11 @@ The config.toml file has been restored with the correct TOML structure:
 ```toml
 # Schwab OAuth configuration
 [schwab]
-client_id = "S3JxXbewWhzuTIwzxxgZpbpsmFsOQXPXNMK1VmmOAygfNA2E"
-client_secret = "B316JxUxpclBAwNKDmzno8CsES7jO0QmwJw9hbuiNRZ9cs16IXAhb4FOtmquW9S3"
+client_id = "YOUR_CLIENT_ID"
+client_secret = "YOUR_CLIENT_SECRET"
 callback_url = "https://127.0.0.1:8182/"
-token_file = "~/.local/share/gex_app/schwab_token.json"
-max_token_age_days = 30
+token_file = "./schwab_token.json"
+max_token_age_days = 7
 
 # Server settings
 [server]
