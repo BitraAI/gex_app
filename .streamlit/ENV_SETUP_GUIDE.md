@@ -78,7 +78,7 @@ starting the app:
 
 ```bash
 source .streamlit/env.local
-streamlit run app.py
+uv run streamlit run app.py
 ```
 
 You can also source it from your shell profile so it loads automatically:
