@@ -149,6 +149,31 @@ def generate_telegram_alerts() -> list[str]:
         t_upper = _normalize_display_symbol(ticker)
         print(f"DEBUG: Normalized ticker: {t_upper}", flush=True)
 
+        # Get Kronos forecast - use normalized ticker as cache key
+        kronos_forecasts = _get_kronos_forecasts_cache()
+        print(f"DEBUG: Ticker {t_upper}, forecasts_cache has {len(kronos_forecasts)} entries", flush=True)
+        print(f"DEBUG: Cache keys: {list(kronos_forecasts.keys())}", flush=True)
+
+        kronos_forecast = None
+        if t_upper in kronos_forecasts:
+            print(f"DEBUG: Ticker {t_upper} found in cache", flush=True)
+            forecast_data = kronos_forecasts[t_upper].get("forecast_df")
+            print(f"DEBUG: forecast_df is {forecast_data}, type: {type(forecast_data)}", flush=True)
+
+            if forecast_data is not None and len(forecast_data) > 0:
+                pred_values = forecast_data[['close']].to_numpy().reshape(1, -1)
+                if pred_values.size > 0:
+                    kronos_forecast = pred_values[0, -1]
+                    print(f"DEBUG: Kronos forecast extracted: {kronos_forecast}", flush=True)
+
+        # Format Kronos forecast if available
+        kronos_str = ""
+        if kronos_forecast is not None:
+            kronos_str = " | Kronos: $" + kronos_forecast.toFixed(2)
+            print(f"DEBUG: Kronos string: {kronos_str}", flush=True)
+        else:
+            print(f"DEBUG: No Kronos forecast available", flush=True)
+
         # Get current data
         atm_svc = s.get("atm_option_service")
         if not atm_svc:

@@ -8,6 +8,43 @@ The following configuration options have been removed from `.streamlit/config.to
 1. **All `[email]` options**: `smtp_host`, `smtp_port`, `smtp_user`, `smtp_password`, `from_addr`, `use_ssl`, `link_base`, `operator_addr`
 2. **`[telegram]` options**: `bot_token`, `chat_id` (use environment variables instead)
 
+## Quick Migration
+
+Run the automatic migration script to update your config.toml:
+
+```bash
+python3 .streamlit/migrate_config.py
+```
+
+This script will:
+- Create a backup of your existing config.toml
+- Remove deprecated email and telegram options
+- Update your config with the new structure
+
+## Manual Migration
+
+If you prefer to manually update your config.toml:
+
+1. **Remove the [email] section entirely**
+2. **Remove `telegram.bot_token` and `telegram.chat_id` from [telegram] section**
+3. **Save your config.toml**
+
+Your config.toml should look like this:
+
+```toml
+# Schwab OAuth configuration
+[schwab]
+client_id = "YOUR_CLIENT_ID"
+client_secret = "YOUR_CLIENT_SECRET"
+callback_url = "https://127.0.0.1:8182/"
+token_file = "~/.local/share/gex_app/schwab_token.json"
+max_token_age_days = 30
+
+# Server settings
+[server]
+enableStaticServing = true
+```
+
 ## How to Configure These Options
 
 ### Email Configuration
@@ -122,11 +159,9 @@ export GEX_SMTP_PASSWORD="your-app-password"  # optional
 
 ## Migration Checklist
 
-- [ ] Remove entire `[email]` section from config.toml
-- [ ] Remove `telegram.bot_token` from config.toml
-- [ ] Remove `telegram.chat_id` from config.toml
-- [ ] Remove `email.use_ssl` from config.toml (already done)
-- [ ] Remove `email.link_base` from config.toml (already done)
+- [ ] Run `python3 .streamlit/migrate_config.py` (automatic migration)
+- [ ] Or manually remove [email] section and telegram.bot_token/chat_id
 - [ ] Add environment variables for Telegram
 - [ ] Optionally add environment variables for email
-- [ ] Restart Streamlit to apply changes
+- [ ] Restart Streamlit: `streamlit run app.py`
+- [ ] Verify no deprecation warnings in logs

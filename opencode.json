@@ -3,8 +3,11 @@
   "mcp": {
     "servers": {
       "gex-app": {
-        "type": "remote",
-        "url": "http://localhost:8001/mcp"
+        "type": "local",
+        "command": [
+          "./.venv/bin/python",
+          "./schwab_mcp/main.py"
+        ]
       }
     }
   }

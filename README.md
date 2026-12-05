@@ -45,7 +45,7 @@ Built with Streamlit, Plotly, NumPy, and the Schwab API.
   - Iron Condor uses ATM range boundaries for short legs with protection legs from full data
   - Sell Premium includes Calendar Spread, Butterfly, Broken Wing Butterfly, Jade Lizard
   - Buy Premium includes Calendar Spread, Long LEAPS
-  - **Multi-ticker scan** — Tick the "Scan all tickers in ticker_history.json" box to run the same signal pipeline (Buy/Sell Premium with the selected strategy) across every ticker listed in `~/.local/share/gex_app/ticker_history.json`; results are shown grouped per ticker.
+  - **Multi-ticker scan** — Tick the "Scan all tickers in ticker_history.json" box to run the same signal pipeline (Buy/Sell Premium with the selected strategy) across every ticker listed in `./ticker_history.json`; results are shown grouped per ticker.
     - **Per-strategy filters** (applied before scoring):
       - **Buy Premium:** delta 0.35–0.55, VRP < −5, IV Richness < −3pp, DTE 1–45
         - **Long Calls:** gate `iv_skew > 0` & selected-expiration VRP `< −5`; strike CALL `> spot`, lowest SSVI richness (pp) `< −3`
@@ -157,6 +157,7 @@ This opens a browser for Schwab login. The token is automatically refreshed by t
 ### Running
 
 ```bash
+(.venv) $ source .stremlit/env.local
 (.venv) $ ./run.sh
 ```
 

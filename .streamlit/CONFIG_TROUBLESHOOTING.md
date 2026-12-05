@@ -29,7 +29,7 @@ enableStaticServing = true
 
 ### Verification
 ```bash
-cd /home/spark_admin/gex_app
+cd ./
 python3 -c "import tomllib; f = open('.streamlit/config.toml', 'rb'); data = tomllib.load(f); f.close(); print('✓ TOML is valid'); print(f'Config sections: {list(data.keys())}')"
 ```
 
@@ -92,13 +92,13 @@ export GEX_TELEGRAM_CHAT_ID="YOUR_CHAT_ID"
 
 1. **Verify config.toml is valid**:
    ```bash
-   cd /home/spark_admin/gex_app
+   cd ./
    python3 -c "import tomllib; open('.streamlit/config.toml', 'rb').close(); print('✓ Config file is valid')"
    ```
 
 2. **Start the Streamlit app**:
    ```bash
-   cd /home/spark_admin/gex_app
+   cd ./
    streamlit run app.py
    ```
 

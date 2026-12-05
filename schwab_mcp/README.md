@@ -2,7 +2,7 @@
 
 Read-only [Model Context Protocol](https://modelcontextprotocol.io) server that
 exposes the repo's market-data and Schwab-account capabilities as tools for AI
-agents (configured in the project at `/home/spark_admin/gex_app/opencode.json` as **`gex-app`**).
+agents (configured in the project at `.//opencode.json` as **`gex-app`**).
 
 All data comes directly from the **Schwab Trader API** via the official
 `schwab-py` SDK; all analytics are computed locally with the exact same
@@ -225,15 +225,19 @@ The server can be started in two ways:
 
 ### 1. Via OpenCode (recommended for local development)
 
-The server is configured in `/home/spark_admin/gex_app/opencode.json`:
+The server is configured in `.//opencode.json`:
 
 ```json
 {
+  "$schema": "https://opencode.ai/config.json",
   "mcp": {
     "servers": {
       "gex-app": {
-        "type": "http",
-        "url": "http://localhost:8001/mcp"
+        "type": "local",
+        "command": [
+          "./.venv/bin/python",
+          "./schwab_mcp/main.py"
+        ]
       }
     }
   }
@@ -246,20 +250,20 @@ The server is configured in `/home/spark_admin/gex_app/opencode.json`:
 opencode mcp list
 
 # Add/reconfigure the server
-cd /home/spark_admin/gex_app
+cd gex_app
 opencode mcp add gex-app --url http://localhost:8001/mcp
 ```
 
 **Start the server:**
 ```bash
-cd /home/spark_admin/gex_app
-.venv/bin/python schwab_mcp/main.py --transport streamable-http --port 8001 &
+cd ./
+.venv/bin/python ./schwab_mcp/main.py --transport streamable-http --port 8001 &
 ```
 
 ### 2. Manually (for Open WebUI or other HTTP clients)
 
 ```bash
-nohup /home/spark_admin/gex_app/.venv/bin/python /home/spark_admin/gex_app/schwab_mcp/main.py \
+nohup ./.venv/bin/python ./schwab_mcp/main.py \
   --transport streamable-http --host 0.0.0.0 \
   > /tmp/gex_mcp.log 2>&1 &
 ```

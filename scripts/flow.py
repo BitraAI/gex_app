@@ -123,8 +123,8 @@ def _kronos_device() -> str:
 if "kronos_forecaster" not in st.session_state:
     logger.info("[Flow module] Initializing Kronos forecaster in session state")
     from model import Kronos, KronosTokenizer, KronosPredictor
-    tokenizer = KronosTokenizer.from_pretrained('/home/spark_admin/gex_app/model/kronos_tokenizer')
-    model = Kronos.from_pretrained('/home/spark_admin/gex_app/model/kronos_model')
+    tokenizer = KronosTokenizer.from_pretrained('./model/kronos_tokenizer')
+    model = Kronos.from_pretrained('./model/kronos_model')
     st.session_state["kronos_forecaster"] = KronosPredictor(model, tokenizer, device=_kronos_device(), max_context=512)
     logger.info("[Flow module] Kronos forecaster initialized successfully")
 
@@ -733,8 +733,8 @@ def _update_kronos_forecast() -> None:
     if "kronos_forecaster" not in s or not s.get("kronos_forecaster"):
         logger.info("[_update_kronos_forecast] Initializing Kronos forecaster")
         from model import Kronos, KronosTokenizer
-        tokenizer = KronosTokenizer.from_pretrained('/home/spark_admin/gex_app/model/kronos_tokenizer')
-        model = Kronos.from_pretrained('/home/spark_admin/gex_app/model/kronos_model')
+        tokenizer = KronosTokenizer.from_pretrained('.//model/kronos_tokenizer')
+        model = Kronos.from_pretrained('.//model/kronos_model')
         s["kronos_forecaster"] = KronosPredictor(model, tokenizer, device=_kronos_device(), max_context=512)
 
     forecaster = s.get("kronos_forecaster")
@@ -1155,8 +1155,8 @@ def render_atm_order_flow_grid():
             if "kronos_forecaster" not in s or not s.get("kronos_forecaster"):
                 logger.info("[Manual Refresh] Initializing Kronos forecaster")
                 from model import Kronos, KronosTokenizer
-                tokenizer = KronosTokenizer.from_pretrained('/home/spark_admin/gex_app/model/kronos_tokenizer')
-                model = Kronos.from_pretrained('/home/spark_admin/gex_app/model/kronos_model')
+                tokenizer = KronosTokenizer.from_pretrained('.//model/kronos_tokenizer')
+                model = Kronos.from_pretrained('.//model/kronos_model')
                 s["kronos_forecaster"] = KronosPredictor(model, tokenizer, device=_kronos_device(), max_context=512)
                 logger.info("[Manual Refresh] Kronos forecaster initialized successfully")
 

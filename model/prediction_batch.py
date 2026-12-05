@@ -41,8 +41,8 @@ def plot_prediction(kline_df, pred_df):
 
 
 # 1. Download models if not exist locally
-tokenizer_path = '/home/spark_admin/gex_app/model/kronos_tokenizer'
-model_path = '/home/spark_admin/gex_app/model/kronos_model'
+tokenizer_path = './/model/kronos_tokenizer'
+model_path = './/model/kronos_model'
 
 os.makedirs(tokenizer_path, exist_ok=True)
 os.makedirs(model_path, exist_ok=True)

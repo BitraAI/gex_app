@@ -1,18 +1,11 @@
-[schwab]
-client_id = "YOUR_CLIENT_ID"
-client_secret = "YOUR_CLIENT_SECRET"
-callback_url = "https://127.0.0.1:8182/"
-token_file = "~/.local/share/gex_app/schwab_token.json"
-max_token_age_days = 7
- 
-# Note: Email configuration has been removed from config.toml due to Streamlit API changes.
-# The app will use default values from scripts/config.py.
-# Email can be configured via environment variables if needed:
-#   GEX_SMTP_USER, GEX_SMTP_PASSWORD, etc.
-
-# Telegram alerts for GEX Wall-based BUY signals.
-# Note: bot_token and chat_id have been deprecated. Configure via environment variables:
-#   export STREAMLIT_TELEGRAM_BOT_TOKEN="YOUR_BOT_TOKEN"
-#   export STREAMLIT_TELEGRAM_CHAT_ID="YOUR_CHAT_ID"
-# See https://docs.streamlit.io/library/advanced-features/telegram-integration
-[telegram]
+export CLIENT_ID="your_schwab_client_id"
+export CLIENT_SECRET="your_schwab_client_secret"
+export SMTP_HOST="smtp.gmail.com"
+export SMTP_PORT=587
+export SMTP_USER="your-email@gmail.com"
+export SMTP_PASSWORD="your-16-character-app-password"  # https://myaccount.google.com/apppasswords
+export SMTP_FROM="your-email@gmail.com"
+#export SMTP_OPERATOR=""        # who receives access requests; falls back to SMTP_FROM
+# See https://core.telegram.org/bots for how to create a bot and get your token.
+export TELEGRAM_BOT_TOKEN="your_bot_token"
+export TELEGRAM_CHAT_ID="your_chat_id"

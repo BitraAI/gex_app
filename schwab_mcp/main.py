@@ -20,8 +20,8 @@ Register it in OpenCode (project or global opencode.json(c)):
     "servers": {
       "gex-app": {
         "type": "local",
-        "command": ["/home/spark_admin/gex_app/.venv/bin/python",
-                    "/home/spark_admin/gex_app/schwab_mcp/main.py"]
+        "command": [".//.venv/bin/python",
+                    ".//schwab_mcp/main.py"]
       }
     }
   }
