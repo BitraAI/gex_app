@@ -509,7 +509,7 @@ class KronosPredictor:
         
         self.device = device
 
-        # Per-call Monte-Carlo state populated by ``generate_forecast`` and
+        # Per-call Kronos sampling state populated by ``generate_forecast`` and
         # consumed by ``get_forecast_summary`` (GEX app integration).
         self._last_forecast_paths = []
         self._last_forecast_df = None
@@ -676,11 +676,11 @@ class KronosPredictor:
     # ------------------------------------------------------------------
     # High-level forecasting helpers used by the GEX app (scripts/flow.py).
     #
-    # ``predict`` returns one averaged path.  The app wants a Monte-Carlo
+    # ``predict`` returns one averaged path.  The app wants a Kronos sample
     # distribution so it can report an "upside probability" and a
     # "volatility amplification" ratio.  ``generate_forecast`` draws
-    # ``sample_count`` independent paths, returns their mean path plus a
-    # confidence score, and keeps the raw paths on the instance for
+    # ``sample_count`` independent Kronos samples, returns their mean forecast
+    # plus a confidence score, and keeps the raw samples on the instance for
     # ``get_forecast_summary`` to summarise.
     # ------------------------------------------------------------------
 
@@ -773,7 +773,7 @@ class KronosPredictor:
         top_p=0.9,
         verbose=False,
     ):
-        """Generate a Monte-Carlo forecast from historical OHLCV bars.
+        """Generate a Kronos forecast from historical OHLCV bars.
 
         Args:
             historical_df: DataFrame with ``open/high/low/close`` plus an
@@ -781,15 +781,15 @@ class KronosPredictor:
                 ``timestamp`` column (epoch ms or datetime-like).
             pred_len: Number of future bars to predict.
             lookback: Number of trailing bars fed to the model.
-            sample_count: Number of independent Monte-Carlo paths.
+            sample_count: Number of independent Kronos samples.
             temperature: Sampling temperature (``T``).
             top_p: Nucleus-sampling probability.
             verbose: Forwarded to each ``predict`` call.
 
         Returns:
-            ``(pred_df, confidence)`` where ``pred_df`` is the mean path
+            ``(pred_df, confidence)`` where ``pred_df`` is the mean forecast
             (indexed by future timestamps) and ``confidence`` is in ``[0, 1]``.
-            Returns ``(None, None)`` if no path could be generated.
+            Returns ``(None, None)`` if no sample could be generated.
         """
         pred_len = max(1, int(pred_len))
         sample_count = max(1, int(sample_count))
@@ -823,7 +823,8 @@ class KronosPredictor:
         if not paths:
             return None, None
 
-        # Average the independent paths bar-by-bar into a single mean path.
+        # Average the independent Kronos samples bar-by-bar into a single mean
+        # forecast.
         stacked = pd.concat([p.reset_index(drop=True) for p in paths], axis=0)
         mean_pred = stacked.groupby(level=0).mean()
         mean_pred.index = y_timestamp
@@ -839,17 +840,17 @@ class KronosPredictor:
         """Summarise a forecast into the metrics used by the app.
 
         Args:
-            forecast_list: The mean path returned by ``generate_forecast``
-                (a DataFrame with a ``close`` column) or a list of paths.
+            forecast_list: The mean forecast returned by ``generate_forecast``
+                (a DataFrame with a ``close`` column) or a list of samples.
             historical_df: The historical bars used as the forecast input;
                 its final close is used as the reference price.
-            sample_count: Number of paths (used only for reporting).
+            sample_count: Number of samples (used only for reporting).
 
         Returns:
             A dict with ``change_pct``, ``confidence`` and supporting fields,
             or ``None`` when there is nothing to summarise.
         """
-        # Accept either the mean DataFrame or a list of path DataFrames.
+        # Accept either the mean DataFrame or a list of sample DataFrames.
         if isinstance(forecast_list, (list, tuple)):
             paths = list(forecast_list)
             mean_df = None

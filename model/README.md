@@ -3,7 +3,7 @@
 Kronos is a decoder-only transformer for financial **OHLCV** time series,
 vendored from `NeoQuasar/Kronos-base`. It has two pieces — a tokenizer and an
 autoregressive model — wrapped by `KronosPredictor`, which handles
-normalization, Monte-Carlo sampling, and forecasting.
+normalization, Kronos sampling, and forecasting.
 
 ---
 
@@ -103,7 +103,7 @@ KronosPredictor(model, tokenizer, device=None, max_context=512, clip=5)
 | `predict` | `predict(df, x_timestamp, y_timestamp, pred_len, T=1.0, top_k=0, top_p=0.9, sample_count=1, verbose=True)` → `DataFrame` indexed by `y_timestamp` with `open, high, low, close, volume, amount` |
 | `predict_batch` | `predict_batch(df_list, x_timestamp_list, y_timestamp_list, pred_len, ...)` → `list[DataFrame]` in input order |
 | `generate` | `generate(x, x_stamp, y_stamp, pred_len, T, top_k, top_p, sample_count, verbose)` — low-level tensor path |
-| `generate_forecast` | `generate_forecast(historical_df, pred_len=6, lookback=240, sample_count=5, temperature=1.0, top_p=0.9, verbose=False)` → `(mean_df, confidence)`; draws independent Monte-Carlo paths |
+| `generate_forecast` | `generate_forecast(historical_df, pred_len=6, lookback=240, sample_count=5, temperature=1.0, top_p=0.9, verbose=False)` → `(mean_df, confidence)`; draws independent Kronos samples |
 | `get_forecast_summary` | `get_forecast_summary(forecast_list, historical_df=None, sample_count=None)` → dict with `change_pct`, `confidence`, `last_price`, `first_price`, `sample_count` |
 
 **Input contract:** `open/high/low/close` required; `volume` optional (zeros
@@ -161,7 +161,7 @@ pred_list = predictor.predict_batch(
 )
 ```
 
-### App-style Monte-Carlo forecast
+### App-style Kronos forecast
 
 ```python
 mean_df, confidence = predictor.generate_forecast(
@@ -172,9 +172,9 @@ summary = predictor.get_forecast_summary(mean_df, historical_df, 5)
 # summary["change_pct"], summary["confidence"], ...
 ```
 
-`generate_forecast` draws `sample_count` **independent** paths (each a
+`generate_forecast` draws `sample_count` **independent Kronos samples** (each a
 `predict(..., sample_count=1)` call), averages them bar-by-bar into a mean
-`DataFrame`, returns `(mean_df, confidence)`, and caches the raw paths on the
+`DataFrame`, returns `(mean_df, confidence)`, and caches the raw samples on the
 instance. `get_forecast_summary` turns the mean path + historical bars into
 `change_pct` (forecast close vs. the last historical close) and `confidence`.
 
@@ -260,8 +260,8 @@ model = Kronos.from_pretrained("model/kronos_model")
 2. Feed raw OHLCV — normalization is handled internally.
 3. Use 5-minute bars with ≥ 400 rows for stable forecasts.
 4. Prefer GPU when available; CPU works for portability.
-5. Treat forecasts as probabilistic: average `sample_count` paths and report
-   probabilities, not single-path prices.
+5. Treat forecasts as samples from Kronos: average `sample_count` samples and
+   report a confidence range, not a single-path price.
 
 ---
 
@@ -279,6 +279,8 @@ model = Kronos.from_pretrained("model/kronos_model")
 
 ## Revision history
 
+- **2026-12-04** — Replaced "Monte-Carlo" wording with Kronos sampling
+  terminology to match what the model actually does.
 - **2026-12-03** — Rewrote this README to match the current code: accurate
   `predict` / `predict_batch` / `generate_forecast` / `get_forecast_summary`
   API, real candle path (`candles/`), epoch-ms timestamps, device fallback,

@@ -78,7 +78,7 @@
 - Updated FLOW.md to reference chart_component.py in the file reference section
 
 ### Added
-- **Upside Probability** column to Order Flow grid: confidence metric from Kronos Monte Carlo forecast
+- **Upside Probability** column to Order Flow grid: confidence metric from Kronos forecast
 - **Volatility Amplification** column to Order Flow grid: probability that predicted volatility exceeds historical volatility
 - **Manual Kronos Forecast Refresh** button in Order Flow grid: users can manually trigger forecast updates
 - **Default Forecast Summary** fallback mechanism: ensures values display when forecast is None
@@ -88,7 +88,7 @@
 ### Fixed
 - **Forecast generation error** in `flow.py:785`: added `.reset_index(drop=True)` to fix "single positional indexer is out-of-bounds" error
 - **Upside Probability and Volatility Amplification display** now working with actual forecast values (54.3% and 100.0% for SPY test)
-- **Monte Carlo forecast parameters**: 5 independent sample paths, 120-step prediction (30 minutes), 240-bar lookback (2 hours), 5-minute timeframe
+- **Kronos forecast parameters**: 5 independent sample paths, 120-step prediction (30 minutes), 240-bar lookback (2 hours), 5-minute timeframe
 - **Manual refresh button** now properly calling `_update_kronos_forecast()` function
 
 ### Changed
@@ -103,7 +103,7 @@
 - **Per-ticker forecast display**: All symbols now show their own Upside Probability and Volatility Amplification values instead of the same values for all tickers
 - **Forecast cache structure**: Updated to use `session_state['kronos_forecasts_cache'][ticker]` to store per-ticker forecasts
 - **Grid forecast reading**: Updated to read forecast from cache per ticker instead of single global forecast
-- **Monte Carlo sampling**: Now generates 5 independent sample paths for each ticker (previously only 1)
+- **Kronos sampling**: Now generates 5 independent sample paths for each ticker (previously only 1)
 
 ### Fixed
 - **Manual refresh button**: Now checks if Kronos forecast is enabled in session state before calling update

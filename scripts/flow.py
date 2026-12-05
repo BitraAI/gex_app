@@ -770,7 +770,7 @@ def _update_kronos_forecast() -> None:
         top_p = _kronos_params.get("top_p", 0.9)
         lookback = 240  # 2 hours of 5-minute bars
 
-        logger.info(f"[_update_kronos_forecast] Running Monte Carlo sampling: pred_len={pred_len}, "
+        logger.info(f"[_update_kronos_forecast] Running Kronos sampling: pred_len={pred_len}, "
                   f"sample_count={sample_count}, temperature={temperature}, top_p={top_p}")
 
         # Initialize forecast cache if not exists
@@ -1131,7 +1131,7 @@ def render_atm_order_flow_grid():
 
     update_flow_cache()
 
-    # Periodic Monte-Carlo refresh (default every 5 minutes, market hours only).
+    # Periodic Kronos forecast refresh (default every 5 minutes, market hours only).
     _now = _time_mod.time()
     if (
         s.get("kronos_enabled", False)
