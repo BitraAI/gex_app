@@ -10,6 +10,7 @@ import pandas as pd
 from schwab.streaming import StreamClient
 
 from scripts._constants import MAX_BAR_ROWS
+from scripts._utils import bars_to_dataframe
 
 
 class StreamingService:
@@ -79,18 +80,8 @@ class StreamingService:
         the chart's ms-based candle timestamps.
         """
         with self._lock:
-            if not self._bars and self._current_bar is None:
-                return pd.DataFrame()
-
             columns = ["open", "high", "low", "close", "volume", "buy_vol", "sell_vol"]
-            rows = self._bars
-            cur = self._current_bar
-            if cur is not None:
-                rows = [*rows, cur]
-            out = pd.DataFrame(rows, columns=["datetime", *columns])
-            out = out.set_index("datetime")
-            out.index.name = "datetime"
-            return out
+            return bars_to_dataframe(self._bars, self._current_bar, columns)
 
     def start(self, symbol: str):
         if symbol == self._symbol and self._running:

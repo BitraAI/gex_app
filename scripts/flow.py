@@ -844,12 +844,10 @@ def _update_kronos_forecast() -> None:
 
         # Update timestamp
         s["_kronos_update_ts"] = _time_mod.time()
-        logger.info(f"[_update_kronos_forecast] ✓ All tickers forecast updates complete")
+        logger.info("[_update_kronos_forecast] ✓ All tickers forecast updates complete")
 
     except Exception as e:
-        logger.warning("[_update_kronos_forecast] Failed to update Kronos forecasts: %s", e)
-        import traceback
-        traceback.print_exc()
+        logger.warning("[_update_kronos_forecast] Failed to update Kronos forecasts: %s", e, exc_info=True)
 
 # ---------------------------------------------------------------------------
 # Periodic ticker poller
@@ -966,7 +964,7 @@ async def _recompute_symbol(display_key: str, client, loop, atm_svc=None) -> Non
         result = await compute_analytics_for_symbol(client, api_symbol)
         if result is None:
             return
-        analytics, spot = result["analytics"], result["spot"]
+        analytics = result["analytics"]
         rv, data, iv_rank = result.get("rv", 0.0), result["data"], result.get("iv_rank")
 
         _ticker_analytics_cache[_cache_key] = {
@@ -1173,8 +1171,6 @@ def render_atm_order_flow_grid():
         except Exception as e:
             st.error(f"Failed to refresh forecast: {e}")
             logger.error(f"[Manual Refresh] Error: {e}", exc_info=True)
-            import traceback
-            traceback.print_exc()
 
     tickers = s.get("ticker_history", [])
     rows = []
@@ -1185,14 +1181,11 @@ def render_atm_order_flow_grid():
                 snap = atm_svc.get_ticker_snapshot(t_upper)
                 if not snap:
                     continue
-                opt_prices = snap["opt_prices"]
-                wall_prices = snap["wall_prices"]
                 spot = snap["spot"]
                 put_wall_val = snap["put_wall"]
                 call_wall_val = snap["call_wall"]
                 expiration = atm_svc.get_ticker_expiration(t_upper)
             else:
-                opt_prices = wall_prices = {}
                 spot = put_wall_val = call_wall_val = expiration = None
             support_cell = (f'<span style="white-space: nowrap">$'
                             f"{put_wall_val:,.2f}</span>"

@@ -21,7 +21,6 @@ def plot_prediction(kline_df, pred_df):
     pred_closes = pred_df['close'].values
     
     width = 0.6
-    width2 = 0.1
     for i in range(len(times)):
         ax.add_patch(plt.Rectangle((times[i].timestamp() - width/2, lows[i]), width, highs[i] - lows[i], 
                                   facecolor='gray' if closes[i] >= opens[i] else 'white', 
@@ -46,11 +45,11 @@ os.makedirs(tokenizer_path, exist_ok=True)
 os.makedirs(model_path, exist_ok=True)
 
 if not os.path.exists(os.path.join(tokenizer_path, 'model.safetensors')):
-    print(f'Downloading tokenizer from NeoQuasar/Kronos-Tokenizer-base...')
+    print('Downloading tokenizer from NeoQuasar/Kronos-Tokenizer-base...')
     snapshot_download(repo_id='NeoQuasar/Kronos-Tokenizer-base', local_dir=tokenizer_path)
 
 if not os.path.exists(os.path.join(model_path, 'model.safetensors')):
-    print(f'Downloading model from NeoQuasar/Kronos-base...')
+    print('Downloading model from NeoQuasar/Kronos-base...')
     snapshot_download(repo_id='NeoQuasar/Kronos-base', local_dir=model_path)
 
 # 2. Load Model and Tokenizer

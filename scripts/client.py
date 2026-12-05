@@ -32,7 +32,6 @@ def _token_loader() -> dict[str, Any]:
 
 
 def _token_writer(token: dict[str, Any], *args: Any, **kwargs: Any) -> None:
-    from scripts._utils import load_json, save_json
     save_json(TOKEN_PATH, token, secure=True)
 
 
@@ -113,7 +112,6 @@ async def fetch_option_chain(
     include_quotes: bool = True,
 ) -> dict[str, Any]:
     from datetime import date, timedelta
-    from scripts._utils import to_json
     today = date.today()
     if from_date is None:
         from_date = today.isoformat()
@@ -142,7 +140,6 @@ async def fetch_option_chain(
 async def fetch_quotes(
     client: AsyncClient, symbols: list[str]
 ) -> dict[str, Any]:
-    from scripts._utils import to_json
     try:
         result = await client.get_quotes(symbols)
         if isinstance(result, dict):
@@ -160,7 +157,6 @@ async def fetch_quotes(
 async def _extract_from_quote(
     client: AsyncClient, symbol: str, field: str
 ) -> float:
-    from scripts._utils import to_json
     try:
         resp = await client.get_quotes([symbol])
         resp = to_json(resp)
@@ -189,7 +185,6 @@ _rate_yield_cache: dict[str, tuple[float, float]] = {}
 
 async def get_yield(client: AsyncClient, symbol: str) -> float:
     """Get dividend yield for a symbol from Schwab API (cached ~1 h)."""
-    from scripts._utils import load_json, save_json
     now = time.time()
     cached = _rate_yield_cache.get(symbol)
     if cached is not None and cached[0] > now:
@@ -204,7 +199,6 @@ async def get_interest_rate(client: AsyncClient) -> float:
 
     Tries SGOV, then BIL, then SHV; the first fund with a usable yield
     wins.  Falls back to 5%."""
-    from scripts._utils import to_json
     now = time.time()
     cached = _rate_cache.get("r")
     if cached is not None and cached[0] > now:
@@ -230,7 +224,6 @@ async def get_interest_rate(client: AsyncClient) -> float:
 
 async def get_next_earnings_date(client: AsyncClient, symbol: str) -> Optional[str]:
     from datetime import datetime, timezone
-    from scripts._utils import to_json
     # 1. Try Schwab quote fundamental data
     try:
         resp = await client.get_quotes([symbol])
@@ -350,6 +343,22 @@ def _api_freq(client: AsyncClient, tf: str):
     return pt, per, ft_map.get(cfg["ftype"]), f_map.get(cfg["freq"])
 
 
+def _candles_to_rows(candles: list[dict], symbol: str) -> list[dict]:
+    """Normalize Schwab candle payloads into the app's OHLCV row dicts."""
+    return [
+        {
+            "open": float(c.get("open", 0)),
+            "high": float(c.get("high", 0)),
+            "low": float(c.get("low", 0)),
+            "close": float(c.get("close", 0)),
+            "volume": int(c.get("volume", 0)),
+            "datetime": int(c.get("datetime", 0)),
+            "symbol": symbol,
+        }
+        for c in candles
+    ]
+
+
 async def fetch_price_history_intraday(
     client: AsyncClient, symbol: str, timeframe: str = "1m",
 ) -> list[dict]:
@@ -381,18 +390,7 @@ async def fetch_price_history_intraday(
 
         resp = to_json(resp)
         candles = resp.get("candles", []) if isinstance(resp, dict) else []
-        result = []
-        for c in candles:
-            result.append({
-                "open": float(c.get("open", 0)),
-                "high": float(c.get("high", 0)),
-                "low": float(c.get("low", 0)),
-                "close": float(c.get("close", 0)),
-                "volume": int(c.get("volume", 0)),
-                "datetime": int(c.get("datetime", 0)),
-                "symbol": symbol,
-            })
-        return result
+        return _candles_to_rows(candles, symbol)
     except Exception:
         return []
 
@@ -520,17 +518,7 @@ async def fetch_price_history_daily(
         )
         resp = to_json(resp)
         candles = resp.get("candles", []) if isinstance(resp, dict) else []
-        result = []
-        for c in candles:
-            result.append({
-                "open": float(c.get("open", 0)),
-                "high": float(c.get("high", 0)),
-                "low": float(c.get("low", 0)),
-                "close": float(c.get("close", 0)),
-                "volume": int(c.get("volume", 0)),
-                "datetime": int(c.get("datetime", 0)),
-                "symbol": symbol,
-            })
+        result = _candles_to_rows(candles, symbol)
 
         # Synthesize today's daily bar from intraday 1-minute data so the
         # chart's daily timeframe shows the current in-progress session
@@ -592,6 +580,17 @@ def _is_intraday(timeframe: str) -> bool:
     return (TIMEFRAMES.get(timeframe) or {}).get("minutes") is not None
 
 
+def _merge_and_save(cached: pd.DataFrame, rows: list[dict], symbol: str,
+                    timeframe: str) -> pd.DataFrame:
+    """Merge fresh API rows into the cached frame, persist, and return it."""
+    api_df = pd.DataFrame(rows)
+    result = pd.concat([cached, api_df], ignore_index=True) if not cached.empty else api_df
+    result = result.drop_duplicates(subset=["datetime"], keep="last")
+    result = result.sort_values("datetime").reset_index(drop=True)
+    save_candle_cache(result, symbol, timeframe)
+    return result
+
+
 async def fetch_candles_smart(
     client: AsyncClient, symbol: str, timeframe: str = "1m",
 ) -> pd.DataFrame:
@@ -601,31 +600,14 @@ async def fetch_candles_smart(
     raw = await fetch_price_history_intraday(client, symbol, timeframe)
 
     if raw:
-        api_df = pd.DataFrame(raw)
-        if not cached.empty:
-            result = pd.concat([cached, api_df], ignore_index=True)
-        else:
-            result = api_df
-        result = result.drop_duplicates(subset=["datetime"], keep="last")
-        result = result.sort_values("datetime").reset_index(drop=True)
-        save_candle_cache(result, symbol, timeframe)
-        return result
+        return _merge_and_save(cached, raw, symbol, timeframe)
 
     # API returned nothing for intraday timeframe — try daily fallback
     if _is_intraday(timeframe):
         logger.info("fetch_candles_smart: intraday API empty for %s %s, trying daily fallback", symbol, timeframe)
         daily_raw = await fetch_price_history_daily(client, symbol, years=1)
         if daily_raw:
-            api_df = pd.DataFrame(daily_raw)
-            if not cached.empty:
-                result = pd.concat([cached, api_df], ignore_index=True)
-            else:
-                result = api_df
-            result = result.drop_duplicates(subset=["datetime"], keep="last")
-            result = result.sort_values("datetime").reset_index(drop=True)
-            save_candle_cache(result, symbol, timeframe)
-            logger.info("fetch_candles_smart: daily fallback returned %d candles for %s %s", len(result), symbol, timeframe)
-            return result
+            return _merge_and_save(cached, daily_raw, symbol, timeframe)
 
     # Nothing worked — warn and return cache (stale or empty)
     logger.warning("fetch_candles_smart: API returned no data for %s %s, using cached", symbol, timeframe)

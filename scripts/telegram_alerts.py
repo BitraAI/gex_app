@@ -80,13 +80,24 @@ def _get_alert_state() -> dict:
 def _get_kronos_forecasts_cache() -> dict:
     """Get or create the Kronos forecasts cache from session state."""
     s = st.session_state
-    print(f"DEBUG: _get_kronos_forecasts_cache called", flush=True)
     cache_key = 'kronos_forecasts_cache'
-    print(f"DEBUG: '{cache_key}' in s: {cache_key in s}", flush=True)
     if cache_key not in s:
-        print(f"DEBUG: Initializing {cache_key}", flush=True)
         s[cache_key] = {}
     return s[cache_key]
+
+
+def _kronos_forecast_suffix(ticker: str) -> str:
+    """Return the ' | Kronos: $X.XX' alert suffix, or '' when unavailable."""
+    entry = _get_kronos_forecasts_cache().get(ticker)
+    if not entry:
+        return ""
+    forecast_data = entry.get("forecast_df")
+    if forecast_data is None or len(forecast_data) == 0:
+        return ""
+    pred_values = forecast_data[["close"]].to_numpy().reshape(1, -1)
+    if pred_values.size == 0:
+        return ""
+    return f" | Kronos: ${float(pred_values[0, -1]):.2f}"
 
 
 def _is_alert_needed(symbol: str, signal_type: str) -> bool:
@@ -124,10 +135,8 @@ def generate_telegram_alerts() -> list[str]:
     Returns a list of alert strings (max 5) for symbols that meet the criteria.
     Only sends alerts during US market hours (09:30-16:00 ET, Mon-Fri).
     """
-    print("DEBUG: generate_telegram_alerts called!", flush=True)
     # Only generate alerts during market hours
     if not is_market_open():
-        print("DEBUG: Market not open, skipping alerts", flush=True)
         return []
 
     alerts: list[str] = []
@@ -142,37 +151,10 @@ def generate_telegram_alerts() -> list[str]:
         tickers = [current_sym] + tickers
 
     for ticker in tickers:
-        print(f"DEBUG: Processing ticker: {ticker}", flush=True)
         if len(alerts) >= 5:
             break
 
         t_upper = _normalize_display_symbol(ticker)
-        print(f"DEBUG: Normalized ticker: {t_upper}", flush=True)
-
-        # Get Kronos forecast - use normalized ticker as cache key
-        kronos_forecasts = _get_kronos_forecasts_cache()
-        print(f"DEBUG: Ticker {t_upper}, forecasts_cache has {len(kronos_forecasts)} entries", flush=True)
-        print(f"DEBUG: Cache keys: {list(kronos_forecasts.keys())}", flush=True)
-
-        kronos_forecast = None
-        if t_upper in kronos_forecasts:
-            print(f"DEBUG: Ticker {t_upper} found in cache", flush=True)
-            forecast_data = kronos_forecasts[t_upper].get("forecast_df")
-            print(f"DEBUG: forecast_df is {forecast_data}, type: {type(forecast_data)}", flush=True)
-
-            if forecast_data is not None and len(forecast_data) > 0:
-                pred_values = forecast_data[['close']].to_numpy().reshape(1, -1)
-                if pred_values.size > 0:
-                    kronos_forecast = pred_values[0, -1]
-                    print(f"DEBUG: Kronos forecast extracted: {kronos_forecast}", flush=True)
-
-        # Format Kronos forecast if available
-        kronos_str = ""
-        if kronos_forecast is not None:
-            kronos_str = " | Kronos: $" + kronos_forecast.toFixed(2)
-            print(f"DEBUG: Kronos string: {kronos_str}", flush=True)
-        else:
-            print(f"DEBUG: No Kronos forecast available", flush=True)
 
         # Get current data
         atm_svc = s.get("atm_option_service")
@@ -223,46 +205,20 @@ def generate_telegram_alerts() -> list[str]:
         #   - Spot < Put_Wall + (Strike_Spacing / 4)
         #   - Put Wall STABLE
         #   - net GEX > 0
-        print(f"DEBUG: Checking CALL condition - spot: {spot}, put_wall: {put_wall}, net_gex: {net_gex}", flush=True)
         _call_ok = (
             put_wall is not None
             and spot < put_wall + zone
             and _wall_is_stable(t_upper, "put")
             and net_gex is not None and net_gex > 0
         )
-        print(f"DEBUG: _call_ok = {_call_ok}", flush=True)
         if _call_ok:
-            print(f"DEBUG: Inside _call_ok block, checking _is_alert_needed", flush=True)
             if _is_alert_needed(t_upper, "call"):
                 # CALL mark at put_wall + spacing strike
                 target_strike_call = put_wall + spacing
                 # Get CALL price at the target strike (put_wall + spacing)
                 call_price = wall_prices.get("put_wall_plus_spacing_call_price")
                 call_str = f"{float(call_price):.2f}" if call_price is not None else "N/A"
-
-                # Get Kronos forecast for this ticker
-                kronos_forecasts = _get_kronos_forecasts_cache()
-                print(f"DEBUG: Ticker {t_upper}, forecasts_cache has {len(kronos_forecasts)} entries", flush=True)
-
-                kronos_forecast = None
-                if t_upper in kronos_forecasts:
-                    print(f"DEBUG: Ticker {t_upper} found in cache", flush=True)
-                    forecast_data = kronos_forecasts[t_upper].get("forecast_df")
-                    print(f"DEBUG: forecast_df is {forecast_data}, type: {type(forecast_data)}", flush=True)
-
-                    if forecast_data is not None and len(forecast_data) > 0:
-                        pred_values = forecast_data[['close']].to_numpy().reshape(1, -1)
-                        if pred_values.size > 0:
-                            kronos_forecast = pred_values[0, -1]
-                            print(f"DEBUG: Kronos forecast extracted: {kronos_forecast}", flush=True)
-
-                # Format Kronos forecast if available
-                kronos_str = ""
-                if kronos_forecast is not None:
-                    kronos_str = " | Kronos: $" + kronos_forecast.toFixed(2)
-                    print(f"DEBUG: Kronos string: {kronos_str}", flush=True)
-                else:
-                    print(f"DEBUG: No Kronos forecast available", flush=True)
+                kronos_str = _kronos_forecast_suffix(t_upper)
 
                 alert = f"{gex_str} | {t_upper} | {spot:.2f} | BUY CALL {target_strike_call:.2f} @ {call_str}{kronos_str} | Exp: {exp_date}"
                 alerts.append(alert)
@@ -291,30 +247,7 @@ def generate_telegram_alerts() -> list[str]:
                 # Get PUT price at the target strike (call_wall - spacing)
                 put_price = wall_prices.get("call_wall_minus_spacing_put_price")
                 put_str = f"{float(put_price):.2f}" if put_price is not None else "N/A"
-
-                # Get Kronos forecast for this ticker
-                kronos_forecasts = _get_kronos_forecasts_cache()
-                print(f"DEBUG: Ticker {t_upper} (PUT section), forecasts_cache has {len(kronos_forecasts)} entries", flush=True)
-
-                kronos_forecast = None
-                if t_upper in kronos_forecasts:
-                    print(f"DEBUG: Ticker {t_upper} found in cache (PUT section)", flush=True)
-                    forecast_data = kronos_forecasts[t_upper].get("forecast_df")
-                    print(f"DEBUG: forecast_df is {forecast_data}, type: {type(forecast_data)}", flush=True)
-
-                    if forecast_data is not None and len(forecast_data) > 0:
-                        pred_values = forecast_data[['close']].to_numpy().reshape(1, -1)
-                        if pred_values.size > 0:
-                            kronos_forecast = pred_values[0, -1]
-                            print(f"DEBUG: Kronos forecast extracted: {kronos_forecast}", flush=True)
-
-                # Format Kronos forecast if available
-                kronos_str = ""
-                if kronos_forecast is not None:
-                    kronos_str = " | Kronos: $" + kronos_forecast.toFixed(2)
-                    print(f"DEBUG: Kronos string: {kronos_str}", flush=True)
-                else:
-                    print(f"DEBUG: No Kronos forecast available", flush=True)
+                kronos_str = _kronos_forecast_suffix(t_upper)
 
                 alert = f"{gex_str} | {t_upper} | {spot:.2f} | BUY PUT {target_strike_put:.2f} @ {put_str}{kronos_str} | Exp: {exp_date}"
                 alerts.append(alert)

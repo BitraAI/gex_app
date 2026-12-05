@@ -129,14 +129,12 @@ def render_table():
 
     df = df[["Strike","Call GEX","Put GEX","Net GEX","Call Gamma","Put Gamma","Call OI","Put OI","Call Vol","Put Vol","Call Price","Put Price","Call Delta","Put Delta","Expirations","IV","SSVI IV","IV (pp)"]]
 
-    max_pin_idx = (df["Call OI"] + df["Put OI"]).idxmax()
     call_wall = st.session_state.analytics.get("call_wall")
     call_wall_idx = df[df["Strike"] == call_wall].index.tolist()
     put_wall = st.session_state.analytics.get("put_wall")
     put_wall_idx = df[df["Strike"] == put_wall].index.tolist()
 
     atm_bg = "#e0e0e0"
-    max_pain_bg = "#ffcccc"
     call_wall_bg = "#ffcccc"
     put_wall_bg = "#ccffcc"
     atm_strike = df.iloc[(df["Strike"] - spot).abs().argsort()[:1]]["Strike"].values[0]

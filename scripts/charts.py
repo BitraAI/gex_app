@@ -11,6 +11,18 @@ TEMPLATE = {
 }
 
 
+def _add_spot_line(fig: go.Figure, spot: float) -> None:
+    """Add the dashed orange spot marker shared by every strike chart."""
+    fig.add_vline(
+        x=spot,
+        line_dash="dash",
+        line_color="#ffa15a",
+        annotation_text=f"Spot: ${spot:.2f}",
+        annotation_position="top",
+        annotation_font_color="#ffa15a",
+    )
+
+
 def create_gex_histogram(
     strikes: list[dict[str, Any]],
     spot: float,
@@ -49,14 +61,7 @@ def create_gex_histogram(
         showlegend=True,
     ))
 
-    fig.add_vline(
-        x=spot,
-        line_dash="dash",
-        line_color="#ffa15a",
-        annotation_text=f"Spot: ${spot:.2f}",
-        annotation_position="top",
-        annotation_font_color="#ffa15a",
-    )
+    _add_spot_line(fig, spot)
 
     if call_wall:
         fig.add_vline(
@@ -295,14 +300,7 @@ def create_oi_by_strike(
                     annotation_font_color="#00cc96",
                 )
 
-    fig.add_vline(
-        x=spot,
-        line_dash="dash",
-        line_color="#ffa15a",
-        annotation_text=f"Spot: ${spot:.2f}",
-        annotation_position="top",
-        annotation_font_color="#ffa15a",
-    )
+    _add_spot_line(fig, spot)
 
     fig.update_layout(
         title=title,
@@ -720,14 +718,7 @@ def create_dealer_gamma_curve(
         xanchor="left",
     )
 
-    fig.add_vline(
-        x=spot,
-        line_dash="dash",
-        line_color="#ffa15a",
-        annotation_text=f"Spot: ${spot:.2f}",
-        annotation_position="top",
-        annotation_font_color="#ffa15a",
-    )
+    _add_spot_line(fig, spot)
 
     if mode == "gex" and gamma_flip:
         fig.add_vline(

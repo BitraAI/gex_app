@@ -9,6 +9,8 @@ from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
+import pandas as pd
+
 logger = logging.getLogger(__name__)
 
 
@@ -248,8 +250,10 @@ def floor_dataframe_timestamps(
         try:
             ny_tz = ZoneInfo("America/New_York")
             tick_dt = pd.to_datetime(df[col], unit="ms", utc=True).dt.tz_convert(ny_tz)
-            day_start_ny = tick_dt.dt.normalize()
-            df[col] = day_start_ny.dt.tz_convert("UTC").astype("int64")
+            day_start_ny = tick_dt.dt.normalize().dt.tz_convert("UTC")
+            # Convert to epoch milliseconds explicitly (the int64 view is in
+            # the Series' datetime resolution, which may be ns or us).
+            df[col] = (day_start_ny - pd.Timestamp("1970-01-01", tz="UTC")) // pd.Timedelta(milliseconds=1)
         except Exception:
             logger.debug("Timezone fallback for floor_dataframe_timestamps", exc_info=True)
             df[col] = (df[col] // tf_ms) * tf_ms
@@ -257,6 +261,21 @@ def floor_dataframe_timestamps(
         tf_ms = tf_minutes * 60 * 1000
         df[col] = (df[col] // tf_ms) * tf_ms
     return df
+
+
+def bars_to_dataframe(bars: list[dict], current_bar: dict | None,
+                      columns: list[str]) -> pd.DataFrame:
+    """Build an indexed DataFrame from a list-based bar accumulator.
+
+    ``bars`` holds completed bars and ``current_bar`` (optional) is the live
+    incomplete bar.  The frame is indexed by ``datetime`` (int64 epoch ms)."""
+    if not bars and current_bar is None:
+        return pd.DataFrame()
+    rows = [*bars, current_bar] if current_bar is not None else bars
+    out = pd.DataFrame(rows, columns=["datetime", *columns])
+    out = out.set_index("datetime")
+    out.index.name = "datetime"
+    return out
 
 
 def compute_current_bucket(timeframe: str, tf_minutes: int | None = None) -> int:

@@ -96,8 +96,8 @@ def compute_analytics(
     analytics["total_put_gex"] = totals["total_put_gex"]
     analytics["net_gex"] = totals["net_gex"]
     
-    call_wall = _find_call_wall(strikes, spot)
-    put_wall = _find_put_wall(strikes, spot)
+    call_wall = _find_wall(strikes, spot, "call")
+    put_wall = _find_wall(strikes, spot, "put")
     analytics["call_wall"] = call_wall
     analytics["put_wall"] = put_wall
     
@@ -276,61 +276,38 @@ def compute_analytics(
     return analytics
 
 
-def _find_call_wall(strikes: list[dict[str, Any]], spot: float) -> Optional[float]:
-    """Find the call wall (highest strike with positive call GEX or OI above spot).
-    
-    Design principle: GEX-based walls with VEX/CEX confirmation metrics.
-    GEX provides the primary wall location; VEX/CEX indicate additional hedging pressure.
-    
-    Returns:
-        Call wall strike based on GEX (weighted average of top 3 by GEX magnitude)
-        VEX and CEX are tracked separately for confirmation analysis.
+def _find_wall(strikes: list[dict[str, Any]], spot: float, side: str) -> Optional[float]:
+    """Find the OTM GEX wall on one side of spot.
+
+    ``side`` is ``"call"`` (strikes above spot) or ``"put"`` (strikes below
+    spot).  GEX picks the wall location; OI is the fallback, then the strike
+    closest to spot.  VEX/CEX are tracked separately as confirmation metrics.
     """
     if not strikes:
         return None
-    
-    above = [s for s in strikes if s["strike"] > spot]
-    if not above:
-        return None
-    
-    # Top 1 GEX call-side OTM strike (Resistance)
-    top_wall = max([s for s in above if s["call_gex"] != 0], key=lambda s: abs(s["call_gex"]), default=None)
-    
-    if top_wall is None:
-        top_wall = max([s for s in above if s.get("call_oi", 0) > 0], key=lambda s: s.get("call_oi", 0), default=None)
-    
-    if top_wall is None:
-        return max(above, key=lambda s: s["strike"])["strike"]
-    
-    return top_wall["strike"]
 
+    if side == "call":
+        candidates = [s for s in strikes if s["strike"] > spot]
+        gex_key, oi_key = "call_gex", "call_oi"
+    else:
+        candidates = [s for s in strikes if s["strike"] < spot]
+        gex_key, oi_key = "put_gex", "put_oi"
+    if not candidates:
+        return None
 
-def _find_put_wall(strikes: list[dict[str, Any]], spot: float) -> Optional[float]:
-    """Find the put wall (lowest strike with positive put GEX or OI below spot).
-    
-    Design principle: GEX-based walls with VEX/CEX confirmation metrics.
-    GEX provides the primary wall location; VEX/CEX indicate additional hedging pressure.
-    
-    Returns:
-        Put wall strike based on GEX (weighted average of top 3 by GEX magnitude)
-        VEX and CEX are tracked separately for confirmation analysis.
-    """
-    if not strikes:
-        return None
-    
-    below = [s for s in strikes if s["strike"] < spot]
-    if not below:
-        return None
-    
-    # Top 1 GEX put-side OTM strike (Support)
-    top_wall = max([s for s in below if s.get("put_gex", 0) != 0], key=lambda s: abs(s.get("put_gex", 0)), default=None)
-    
+    top_wall = max(
+        (s for s in candidates if s.get(gex_key, 0) != 0),
+        key=lambda s: abs(s.get(gex_key, 0)),
+        default=None,
+    )
     if top_wall is None:
-        top_wall = max([s for s in below if s.get("put_oi", 0) > 0], key=lambda s: s.get("put_oi", 0), default=None)
-    
+        top_wall = max(
+            (s for s in candidates if s.get(oi_key, 0) > 0),
+            key=lambda s: s.get(oi_key, 0),
+            default=None,
+        )
     if top_wall is None:
-        return max(below, key=lambda s: s["strike"])["strike"]
-    
+        return max(candidates, key=lambda s: s["strike"])["strike"]
     return top_wall["strike"]
 
 

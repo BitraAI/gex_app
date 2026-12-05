@@ -8,7 +8,7 @@ from collections import deque
 from datetime import datetime
 import pandas as pd
 from scripts._constants import STREAM_SYMBOL_MAP, MAX_BAR_ROWS, INDEX_QUOTE_MAP
-from scripts._utils import load_json, save_json, infer_trade_direction
+from scripts._utils import load_json, save_json, infer_trade_direction, bars_to_dataframe
 from scripts.calculations import calculate_atm_strike, get_strike_spacing
 
 logger = logging.getLogger(__name__)
@@ -40,6 +40,19 @@ _SWEEP_MIN_PRINTS = 3         # prints required in a cluster to call a sweep
 _BLOCK_MIN_PREMIUM = 100_000  # single-print $ premium to call a block
 
 TICKER_HISTORY_FILE = os.path.join(os.path.dirname(__file__), "../ticker_history.json")
+
+
+# flow.py imports this module at import time, so import flow lazily to avoid a
+# circular import.  Cache the reference so per-tick snapshots don't re-import.
+_flow_module = None
+
+
+def _flow_analytics_cache() -> dict:
+    """Return flow.py's module-level ``_ticker_analytics_cache`` (lazy import)."""
+    global _flow_module
+    if _flow_module is None:
+        import scripts.flow as _flow_module
+    return getattr(_flow_module, "_ticker_analytics_cache", {})
 
 
 def _load_ticker_history() -> list[str]:
@@ -391,17 +404,7 @@ class AtmOptionVolumeService:
                 "put_buy_vol", "put_sell_vol",
                 "total_buy_vol", "total_sell_vol",
             ]
-            if not self._bars and self._current_bar is None:
-                return pd.DataFrame()
-
-            rows = self._bars
-            cur = self._current_bar
-            if cur is not None:
-                rows = [*rows, cur]
-            out = pd.DataFrame(rows, columns=["datetime", *columns])
-            out = out.set_index("datetime")
-            out.index.name = "datetime"
-            return out
+            return bars_to_dataframe(self._bars, self._current_bar, columns)
 
     def register(self, stream_client, symbol: str, expiration: str):
         """Register on a shared StreamClient and subscribe to ATM options for
@@ -746,7 +749,7 @@ class AtmOptionVolumeService:
             # Pull net_gex from the shared analytics cache (populated by flow.py)
             net_gex = None
             _cache_key = display_symbol.split(":")[0]
-            _analytics = getattr(__import__("scripts.flow", fromlist=["_ticker_analytics_cache"]), "_ticker_analytics_cache", {}).get(_cache_key) or {}
+            _analytics = _flow_analytics_cache().get(_cache_key) or {}
             _net_gex_raw = _analytics.get("net_gex")
             if _net_gex_raw is not None:
                 try:
@@ -1237,8 +1240,6 @@ class AtmOptionVolumeService:
 
                 bid = c.get("BID_PRICE")
                 ask = c.get("ASK_PRICE")
-                bid_size = c.get("BID_SIZE")
-                ask_size = c.get("ASK_SIZE")
                 contract_type = c.get("CONTRACT_TYPE", "").upper()
                 underlying = c.get("UNDERLYING_PRICE")
 
@@ -1274,35 +1275,9 @@ class AtmOptionVolumeService:
                         if ask is not None:
                             _tk["put_ask"] = float(ask)
 
-                # Maintain cross-ticker bid/ask consistency for the primary symbol
-                if ticker and is_primary:
-                    if contract_type in ("CALL", "C"):
-                        if bid is not None:
-                            self._call_bid = float(bid)
-                        if ask is not None:
-                            self._call_ask = float(ask)
-                    elif contract_type in ("PUT", "P"):
-                        if bid is not None:
-                            self._put_bid = float(bid)
-                        if ask is not None:
-                            self._put_ask = float(ask)
-
-                    # Also update primary symbol's per-ticker entry for backwards compatibility
-                    if self._symbol:
-                        primary_ticker = _find_flow_for_display(self._ticker_flows, self._symbol)
-                        if primary_ticker:
-                            if contract_type in ("CALL", "C"):
-                                if bid is not None:
-                                    primary_ticker["call_bid"] = float(bid)
-                                if ask is not None:
-                                    primary_ticker["call_ask"] = float(ask)
-                            elif contract_type in ("PUT", "P"):
-                                if bid is not None:
-                                    primary_ticker["put_bid"] = float(bid)
-                                if ask is not None:
-                                    primary_ticker["put_ask"] = float(ask)
-
-                # Also update primary service bid/ask/spot for chart merge
+                # Update primary service bid/ask/spot for chart merge.
+                # (This supersedes the older per-ticker-only update block;
+                # it also refreshes the primary ticker's per-ticker entry.)
                 if is_primary:
                     if contract_type in ("CALL", "C"):
                         if bid is not None:
