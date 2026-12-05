@@ -19,7 +19,7 @@ The config.toml file has been restored with the correct TOML structure:
 client_id = "YOUR_CLIENT_ID"
 client_secret = "YOUR_CLIENT_SECRET"
 callback_url = "https://127.0.0.1:8182/"
-token_file = "./schwab_token.json"
+token_file = ".local/share/gex_app/schwab_token.json"
 max_token_age_days = 7
 
 # Server settings
