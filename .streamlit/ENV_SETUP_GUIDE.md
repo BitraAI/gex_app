@@ -1,19 +1,5 @@
 # Environment Variable Configuration Guide
 
-## The Old (Incorrect) Way ❌
-```bash
-export SMTP_HOST="smtp.gmail.com"
-export SMTP_PORT=587
-export SMTP_USER="your-email@gmail.com"
-export SMTP_PASSWORD="your-app-password"
-export TELEGRAM_BOT_TOKEN="your_bot_token"
-export TELEGRAM_CHAT_ID="your_chat_id"
-```
-
-**This does NOT work with this app!** The app expects a different naming convention.
-
-## The New (Correct) Way ✅
-
 ### Email Configuration
 Use the **GEX_** prefix for email settings:
 
@@ -147,5 +133,4 @@ Both are optional! If you don't configure them, the app will work without them.
 ## Need Help?
 
 - Run the setup script: `./.streamlit/setup_env.sh`
-- Check `.streamlit/CONFIG_MIGRATION.md` for more details
-- Check `.streamlit/CONFIG_TROUBLESHOOTING.md` for troubleshooting tips
+- See the **Configuration** and **Setup** sections of `README.md`
