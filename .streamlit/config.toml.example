@@ -1,11 +1,33 @@
-export CLIENT_ID="your_schwab_client_id"
-export CLIENT_SECRET="your_schwab_client_secret"
-export SMTP_HOST="smtp.gmail.com"
-export SMTP_PORT=587
-export SMTP_USER="your-email@gmail.com"
-export SMTP_PASSWORD="your-16-character-app-password"  # https://myaccount.google.com/apppasswords
-export SMTP_FROM="your-email@gmail.com"
-#export SMTP_OPERATOR=""        # who receives access requests; falls back to SMTP_FROM
+# Copy this file to .streamlit/config.toml and fill in your values.
+# config.toml is gitignored; this template is safe to commit.
+# See ENV_SETUP_GUIDE.md for details.
+
+# Schwab OAuth — required for market data.
+[schwab]
+client_id = "YOUR_CLIENT_ID"
+client_secret = "YOUR_CLIENT_SECRET"
+callback_url = "https://127.0.0.1:8182/"
+token_file = "~/.local/share/gex_app/schwab_token.json"
+max_token_age_days = 7
+
+# Telegram alerts — optional; leave both empty to disable.
 # See https://core.telegram.org/bots for how to create a bot and get your token.
-export TELEGRAM_BOT_TOKEN="your_bot_token"
-export TELEGRAM_CHAT_ID="your_chat_id"
+[telegram]
+bot_token = ""
+chat_id = ""
+
+# Email (magic-link login + approval delivery) — optional.
+# Gmail requires a 16-character App Password.
+# https://myaccount.google.com/apppasswords
+[email]
+smtp_host = ""
+smtp_port = 587
+smtp_user = ""
+smtp_password = ""
+from_addr = ""
+use_ssl = false
+link_base = "http://localhost:8501"
+# operator_addr = ""   # who receives access requests; falls back to from_addr
+
+[server]
+enableStaticServing = true
