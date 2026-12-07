@@ -1195,12 +1195,68 @@ def render_atm_order_flow_grid():
 
             if s.get("kronos_enabled", True):
                 _update_kronos_forecast()
-                st.success("Kronos forecasts refreshed!")
+                st.success("✅ Kronos forecasts refreshed!")
+
+                # Display refresh results with bullish/bearish coloring
+                kronos_forecasts = s.get("kronos_forecasts_cache", {})
+                if kronos_forecasts:
+                    with st.container():
+                        st.markdown("### Refresh Results")
+                        results_data = []
+                        for ticker, forecast_data in kronos_forecasts.items():
+                            if forecast_data is not None and "forecast_df" in forecast_data:
+                                pred_df = forecast_data["forecast_df"]
+                                if pred_df is not None and len(pred_df) > 0:
+                                    # Get the first (open) and last (close) prediction values
+                                    if len(pred_df) > 0:
+                                        open_val = pred_df.iloc[0].get("close", None)
+                                        close_val = pred_df.iloc[-1].get("close", None)
+
+                                        if open_val is not None and close_val is not None:
+                                            # Determine prediction direction
+                                            if close_val > open_val:
+                                                direction = "Bullish 🟢"
+                                                color = "color: #28a745; font-weight: bold;"
+                                            elif close_val < open_val:
+                                                direction = "Bearish 🔴"
+                                                color = "color: #dc3545; font-weight: bold;"
+                                            else:
+                                                direction = "Neutral ⚪"
+                                                color = "color: #6c757d; font-weight: bold;"
+
+                                            change_pct = ((close_val - open_val) / open_val * 100) if open_val != 0 else 0
+                                            results_data.append({
+                                                "Ticker": ticker,
+                                                "Open": open_val,
+                                                "Close": close_val,
+                                                "Change %": f"{change_pct:+.2f}%",
+                                                "Direction": direction
+                                            })
+
+                        if results_data:
+                            st.dataframe(
+                                pd.DataFrame(results_data),
+                                column_config={
+                                    "Direction": st.column_config.TextColumn(
+                                        "Direction",
+                                        help="Bullish (close > open) = 🟢 | Bearish (close < open) = 🔴 | Neutral = ⚪"
+                                    ),
+                                    "Change %": st.column_config.NumberColumn(
+                                        "Change %",
+                                        format="%.2f%%",
+                                        help="Percentage change from open to close prediction"
+                                    )
+                                },
+                                use_container_width=True,
+                                hide_index=True
+                            )
+                        else:
+                            st.info("No forecast data available yet.")
             else:
-                st.warning("Kronos forecast is disabled. Enable it in the sidebar to compute forecasts.")
+                st.warning("⚠️ Kronos forecast is disabled. Enable it in the sidebar to compute forecasts.")
                 logger.info("[Manual Refresh] Kronos disabled; skipping forecast update")
         except Exception as e:
-            st.error(f"Failed to refresh forecast: {e}")
+            st.error(f"❌ Failed to refresh forecast: {e}")
             logger.error(f"[Manual Refresh] Error: {e}", exc_info=True)
 
     tickers = s.get("ticker_history", [])
