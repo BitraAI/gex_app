@@ -594,7 +594,34 @@ def render_candlesticks_frag():
                         _kronos_display[_ohlc_cols] = _kronos_display[_ohlc_cols].round(2)
                     if "volume" in _kronos_display.columns:
                         _kronos_display["volume"] = _kronos_display["volume"].round(0)
-                    st.dataframe(_kronos_display, hide_index=True)
+                    # Color close column: green if > Spot/current_price else red
+                    current_price = _kronos_result.get("current_price")
+                    if "close" in _kronos_display.columns and current_price is not None:
+                        def _color_close(v):
+                            if pd.isna(v):
+                                return ""
+                            try:
+                                return "background-color:#90EE90;" if float(v) > float(current_price) else "background-color:#FFB6C1;"
+                            except Exception:
+                                return ""
+                        fmt = {}
+                        for col in ("open", "high", "low", "close"):
+                            if col in _kronos_display.columns:
+                                fmt[col] = "{:.2f}"
+                        if "volume" in _kronos_display.columns:
+                            fmt["volume"] = "{:.0f}"
+                        styled_df = _kronos_display.style.map(_color_close, subset=["close"]).format(fmt)
+                        st.dataframe(styled_df, hide_index=True, use_container_width=True)
+                    else:
+                        # Apply formatting even without coloring
+                        fmt = {}
+                        for col in ("open", "high", "low", "close"):
+                            if col in _kronos_display.columns:
+                                fmt[col] = "{:.2f}"
+                        if "volume" in _kronos_display.columns:
+                            fmt["volume"] = "{:.0f}"
+                        styled_df = _kronos_display.style.format(fmt)
+                        st.dataframe(styled_df, hide_index=True, use_container_width=True)
                 st.markdown(f"**Summary for {_kronos_result.get('ticker', symbol)}:**")
                 if _kronos_result.get("current_price") is not None:
                     st.markdown(f"Current Price: ${_kronos_result['current_price']:.2f}")

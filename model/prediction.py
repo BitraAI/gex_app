@@ -100,7 +100,23 @@ def format_prediction_output(pred_df):
     if not isinstance(pred_df.index, pd.DatetimeIndex):
         return pred_df
 
-    formatted_index = pred_df.index.strftime('%b %d, %I:%M %p')
+    # Convert timestamps to US/Eastern for display
+    idx = pred_df.index
+    try:
+        if idx.tz is None:
+            idx = idx.tz_localize('UTC')
+        # Use zoneinfo for America/New_York
+        try:
+            from zoneinfo import ZoneInfo
+            eastern = idx.tz_convert(ZoneInfo('America/New_York'))
+        except Exception:
+            # Fallback to pytz if zoneinfo unavailable
+            import pytz
+            eastern = idx.tz_convert(pytz.timezone('America/New_York'))
+        formatted_index = eastern.strftime('%b %d, %I:%M %p')
+    except Exception:
+        # Fallback to original formatting if conversion fails
+        formatted_index = pred_df.index.strftime('%b %d, %I:%M %p')
 
     # Get available columns, provide None for missing ones
     columns = ['open', 'high', 'low', 'close', 'volume']

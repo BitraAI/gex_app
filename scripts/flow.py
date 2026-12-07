@@ -1302,17 +1302,11 @@ def render_atm_order_flow_grid():
             kronos_forecasts = s.get("kronos_forecasts_cache", {})
             if t_upper in kronos_forecasts:
                 forecast_data = kronos_forecasts[t_upper].get("forecast_df")
-                if forecast_data is not None and len(forecast_data) > 0:
-                    # Extract close and open values: pred_df[['close', 'open']].to_numpy().reshape(1, -1)
-                    pred_values = forecast_data[['close', 'open']].to_numpy().reshape(1, -1)
-                    if pred_values.size > 0:
-                        latest_close = pred_values[0, -1]  # Get the last prediction value
-                        latest_open = pred_values[0, 0] if pred_values.shape[1] > 0 else None  # Get the first prediction value (open)
-                        rows[-1]["Kronos Forecast"] = latest_close
-                        rows[-1]["Kronos Forecast Open"] = latest_open  # Store open for coloring
-                    else:
-                        rows[-1]["Kronos Forecast"] = None
-                        rows[-1]["Kronos Forecast Open"] = None
+                if forecast_data is not None and len(forecast_data) > 0 and "close" in forecast_data.columns:
+                    latest_close = float(forecast_data["close"].iloc[-1])
+                    latest_open = float(forecast_data["close"].iloc[0]) if len(forecast_data) > 0 else None
+                    rows[-1]["Kronos Forecast"] = latest_close
+                    rows[-1]["Kronos Forecast Open"] = latest_open  # kept for legacy
                 else:
                     rows[-1]["Kronos Forecast"] = None
                     rows[-1]["Kronos Forecast Open"] = None
@@ -1357,27 +1351,24 @@ def render_atm_order_flow_grid():
         return f"${v:,.2f}" if v is not None else ""
 
     def _kronos_forecast_colorer(r):
-        """Kronos Forecast column coloring based on prediction direction:
+        """Kronos Forecast column coloring based on prediction vs spot:
         
-        - GREEN: close > open (bullish prediction, upward movement expected)
-        - RED: close < open (bearish prediction, downward movement expected)
-        - Default: no color applied if open value is unavailable
+        - GREEN: predicted close > spot (upward movement expected)
+        - RED: predicted close <= spot (downward or flat movement expected)
+        - Default: no color applied if forecast or spot is unavailable
         """
         forecast = r.get("Kronos Forecast")
-        forecast_open = r.get("Kronos Forecast Open")
+        spot = r.get("Spot")
 
-        if forecast is None or forecast_open is None:
+        if forecast is None or spot is None:
             return ""
 
-        # Check if close > open for bullish prediction (green)
-        if forecast > forecast_open:
+        # Check if predicted close > spot for bullish prediction (green)
+        if forecast > spot:
             return "background-color:#90EE90;"  # Light green for bullish
 
-        # Check if close < open for bearish prediction (red)
-        if forecast < forecast_open:
-            return "background-color:#FFB6C1;"  # Light red for bearish
-
-        return ""
+        # Predicted close <= spot for bearish/flat prediction (red)
+        return "background-color:#FFB6C1;"  # Light red for bearish
 
     def _spot_cell_colorer(r):
         """SPOT column zone coloring — fires only inside a *stable* GEX

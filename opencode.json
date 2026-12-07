@@ -1,5 +1,18 @@
 {
   "$schema": "https://opencode.ai/config.json",
+  "watcher": {
+    "ignore": [
+      "__pycache__/**",
+      ".venv/**",
+      ".ruff_cache/**",
+      "candles/**",
+      "model/kronos_model/**",
+      "model/kronos_tokenizer/**",
+      "static/**",
+      "*.parquet",
+      "*.safetensors"
+    ]
+  },
   "mcp": {
     "servers": {
       "gex-app": {
