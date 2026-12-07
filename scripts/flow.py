@@ -33,9 +33,6 @@ _last_recompute_ts: dict[str, float] = {}  # last wall recompute time (monotonic
 _last_full_recompute_ts: dict[str, float] = {}  # last full recompute time (monotonic)
 _strike_inc: dict[str, float] = {}       # known strike increment per ticker
 
-# Kronos forecast cache: stores forecast DataFrame and summary per ticker
-kronos_forecasts_cache: dict[str, dict] = {}
-
 # GEX wall stability: consecutive wall refreshes where the wall strike held
 # the same value.  A wall counts as STABLE only after it survived
 # _WALL_STABLE_REFRESHES consecutive unchanged refreshes — a wall that
@@ -85,13 +82,9 @@ _WALL_RECOMPUTE_MIN_INTERVAL = 30.0    # sec — hard floor between wall refresh
 _WALL_RECOMPUTE_MAX_INTERVAL = 180.0   # sec — freshness floor in quiet markets
 _WALL_FULL_RECOMPUTE_INTERVAL = 300.0  # sec — full analytics refresh
 
-# Kronos forecast update cadence
-_KRONOS_UPDATE_INTERVAL = 300.0  # sec — update Kronos forecast every 5 minutes during market hours
-
 # Initialize Kronos forecast parameters
 if "kronos_params" not in st.session_state:
     st.session_state["kronos_params"] = {
-        "pred_len": 6,
         "sample_count": 5,
         "temperature": 1.0,
         "top_p": 0.9
@@ -101,14 +94,16 @@ if "kronos_params" not in st.session_state:
 if "kronos_enabled" not in st.session_state:
     st.session_state["kronos_enabled"] = True
 
-if "kronos_forecast" not in st.session_state:
-    st.session_state["kronos_forecast"] = None
+# Initialize session state for Kronos parameters based on selected ticker
+current_ticker = st.session_state.get("symbol", "SPY")
+lookback_key = f"kronos_lookback_{current_ticker}"
+pred_len_key = f"kronos_predlen_{current_ticker}"
 
-if "kronos_forecast_summary" not in st.session_state:
-    st.session_state["kronos_forecast_summary"] = None
+if lookback_key not in st.session_state:
+    st.session_state[lookback_key] = 240
 
-if "_kronos_update_ts" not in st.session_state:
-    st.session_state["_kronos_update_ts"] = 0.0
+if pred_len_key not in st.session_state:
+    st.session_state[pred_len_key] = 12
 
 def _kronos_device() -> str:
     """Preferred torch device for Kronos inference (GPU when present)."""
@@ -119,14 +114,25 @@ def _kronos_device() -> str:
         return "cpu"
 
 
-# Initialize Kronos forecaster if not exists
-if "kronos_forecaster" not in st.session_state:
-    logger.info("[Flow module] Initializing Kronos forecaster in session state")
-    from model import Kronos, KronosTokenizer, KronosPredictor
-    tokenizer = KronosTokenizer.from_pretrained('./model/kronos_tokenizer')
-    model = Kronos.from_pretrained('./model/kronos_model')
-    st.session_state["kronos_forecaster"] = KronosPredictor(model, tokenizer, device=_kronos_device(), max_context=512)
-    logger.info("[Flow module] Kronos forecaster initialized successfully")
+def ensure_kronos_forecaster():
+    """Return the session's Kronos forecaster, loading it on first use.
+
+    The model is heavy (weights load to GPU), so it is intentionally *not*
+    created at import time — only when a forecast is actually requested.
+    """
+    s = st.session_state
+    forecaster = s.get("kronos_forecaster")
+    if forecaster is None:
+        logger.info("[Kronos] Initializing forecaster (first use)")
+        from model import Kronos, KronosTokenizer, KronosPredictor
+        tokenizer = KronosTokenizer.from_pretrained('./model/kronos_tokenizer')
+        model = Kronos.from_pretrained('./model/kronos_model')
+        forecaster = KronosPredictor(
+            model, tokenizer, device=_kronos_device(), max_context=512
+        )
+        s["kronos_forecaster"] = forecaster
+        logger.info("[Kronos] Forecaster initialized")
+    return forecaster
 
 
 async def _fetch_quotes_with_retry(client, symbols, max_retries=None):
@@ -541,13 +547,6 @@ def update_flow_cache():
     if atm_svc is None:
         return
     current_sym = _normalize_display_symbol(s.get("symbol", ""))
-
-    if getattr(atm_svc, "is_running", False) and current_sym:
-        if current_sym in atm_svc.tracked_tickers():
-            bf, brf = atm_svc.get_ticker_flow(current_sym)
-            if bf is not None and brf is not None:
-                s.flow_cache[current_sym] = {"bullish": bf, "bearish": brf}
-
     tracked = atm_svc.tracked_tickers()
     _spot_map = {}
     _need_fetch = []
@@ -717,30 +716,18 @@ def maybe_refresh_walls() -> None:
 
 
 def _update_kronos_forecast() -> None:
-    """Update Kronos forecast every 5 minutes during market hours."""
-    from model import KronosPredictor
+    """Refresh the Kronos forecast cache for every tracked ticker.
+
+    Each ticker uses the timeframe, lookback and prediction length selected
+    for it in the Candlesticks tab (falling back to the chart's current
+    timeframe and the tab defaults when the ticker was never opened there).
+    """
     import pandas as pd
     from pathlib import Path
 
     s = st.session_state
-    _time_mod = __import__("time")
 
-    # Throttle regardless of outcome: a missing-data or inference failure must
-    # not retrigger the (expensive) forecast on every rerun.
-    s["_kronos_update_ts"] = _time_mod.time()
-
-    # Initialize forecaster if not exists
-    if "kronos_forecaster" not in s or not s.get("kronos_forecaster"):
-        logger.info("[_update_kronos_forecast] Initializing Kronos forecaster")
-        from model import Kronos, KronosTokenizer
-        tokenizer = KronosTokenizer.from_pretrained('.//model/kronos_tokenizer')
-        model = Kronos.from_pretrained('.//model/kronos_model')
-        s["kronos_forecaster"] = KronosPredictor(model, tokenizer, device=_kronos_device(), max_context=512)
-
-    forecaster = s.get("kronos_forecaster")
-    if not forecaster:
-        logger.warning("[_update_kronos_forecast] Forecaster not found in session state")
-        return
+    forecaster = ensure_kronos_forecaster()
 
     logger.info("[_update_kronos_forecast] Starting forecast update process")
 
@@ -762,38 +749,80 @@ def _update_kronos_forecast() -> None:
 
         logger.info(f"[_update_kronos_forecast] Updating Kronos forecasts for {len(ticker_history)} tickers")
 
-        # Generate forecast parameters
+        # Forecast sampling settings (shared); timeframe/lookback/pred_len are
+        # resolved per ticker from the Candlesticks tab below.
         _kronos_params = s.get("kronos_params", {})
-        pred_len = _kronos_params.get("pred_len", 120)
         sample_count = _kronos_params.get("sample_count", 5)
         temperature = _kronos_params.get("temperature", 1.0)
         top_p = _kronos_params.get("top_p", 0.9)
-        lookback = 240  # 2 hours of 5-minute bars
 
-        logger.info(f"[_update_kronos_forecast] Running Kronos sampling: pred_len={pred_len}, "
-                  f"sample_count={sample_count}, temperature={temperature}, top_p={top_p}")
+        # Fallbacks for tickers that have no per-ticker selection yet: inherit
+        # whatever is currently selected in the Candlesticks tab.
+        current_symbol = s.get("symbol", "SPY")
+        current_timeframe = s.get("candle_timeframe", "5m")
+        default_lookback = int(s.get(f"kronos_lookback_{current_symbol}", 240) or 240)
+        default_pred_len = int(s.get(f"kronos_predlen_{current_symbol}", 12) or 12)
+
+        logger.info(
+            f"[_update_kronos_forecast] Running Kronos sampling: "
+            f"sample_count={sample_count}, temperature={temperature}, top_p={top_p}"
+        )
 
         # Initialize forecast cache if not exists
         if "kronos_forecasts_cache" not in s:
             s["kronos_forecasts_cache"] = {}
 
+        def _ticker_param(ticker_name, prefix, default):
+            """Read a Candlesticks-tab control for a ticker (with/without '$')."""
+            for name in (ticker_name, ticker_name.lstrip("$")):
+                value = s.get(f"{prefix}_{name}")
+                if value:
+                    return value
+            return default
+
         # Generate forecasts for each tracked ticker
         for ticker in ticker_history:
-            logger.info(f"[_update_kronos_forecast] Processing ticker: {ticker}")
+            # Per-ticker controls from the Candlesticks tab. Its widgets store
+            # state under "<control>_<symbol>" keys, so each ticker keeps its
+            # own timeframe / lookback / prediction length.
+            alt_ticker = ticker.lstrip("$")  # index symbols are stored without "$"
 
-            # Try to load the 5-minute parquet file (primary source for Kronos forecast)
-            parquet_path = CANDLE_CACHE_DIR / f"{ticker}_5m.parquet"
+            timeframe = _ticker_param(ticker, "candle_timeframe_select", current_timeframe)
+            lookback = int(_ticker_param(ticker, "kronos_lookback", default_lookback))
+            pred_len = int(_ticker_param(ticker, "kronos_predlen", default_pred_len))
 
-            if not parquet_path.exists():
-                logger.warning(f"[_update_kronos_forecast] 5m parquet file not found for {ticker}: {parquet_path}")
-                # Try 1-minute parquet file as fallback
-                parquet_path = CANDLE_CACHE_DIR / f"{ticker}_1m.parquet"
-                if not parquet_path.exists():
-                    # Try 1-day parquet file as last resort
-                    parquet_path = CANDLE_CACHE_DIR / f"{ticker}_1d.parquet"
-                    if not parquet_path.exists():
-                        logger.warning(f"[_update_kronos_forecast] No parquet file found for ticker: {ticker}, skipping")
-                        continue
+            logger.info(
+                f"[_update_kronos_forecast] Processing ticker: {ticker} "
+                f"(timeframe={timeframe}, lookback={lookback}, pred_len={pred_len})"
+            )
+
+            # Resolve the parquet file for this ticker's timeframe. If the
+            # selected timeframe is missing, fall back through the other
+            # supported timeframes (and try the $-less ticker name too).
+            fallback_order = ["1m", "2m", "5m", "15m", "30m", "1h", "4h", "1d", "1w", "1M"]
+            candidate_timeframes = [timeframe] + [tf for tf in fallback_order if tf != timeframe]
+
+            parquet_path = None
+            effective_timeframe = timeframe
+            for tf in candidate_timeframes:
+                for name in (ticker, alt_ticker):
+                    test_path = CANDLE_CACHE_DIR / f"{name}_{tf}.parquet"
+                    if test_path.exists():
+                        parquet_path = test_path
+                        effective_timeframe = tf
+                        break
+                if parquet_path is not None:
+                    break
+
+            if parquet_path is None:
+                logger.warning(f"[_update_kronos_forecast] No parquet file found for ticker: {ticker}")
+                continue
+
+            if effective_timeframe != timeframe:
+                logger.info(
+                    f"[_update_kronos_forecast] Using {effective_timeframe} parquet file for "
+                    f"{ticker} as fallback (selected {timeframe})"
+                )
 
             logger.info(f"[_update_kronos_forecast] Loading historical data from: {parquet_path}")
 
@@ -806,44 +835,68 @@ def _update_kronos_forecast() -> None:
 
             logger.info(f"[_update_kronos_forecast] Loaded {len(historical_df)} rows for {ticker}")
 
-            # Ensure we have enough data (lookback + prediction length)
-            min_rows = 400  # lookback for Kronos
-            if len(historical_df) < min_rows:
-                logger.warning(f"[_update_kronos_forecast] Insufficient data for {ticker}: {len(historical_df)} rows (need {min_rows}+), skipping")
+            # Fit the lookback to the data actually available.
+            lookback = min(lookback, len(historical_df))
+            if lookback < 2:
+                logger.warning(f"[_update_kronos_forecast] Insufficient data for {ticker}: {len(historical_df)} rows, skipping")
                 continue
 
-            # Prepare historical dataframe for Kronos - use the last N bars
-            historical_df = historical_df.tail(min_rows).copy().reset_index(drop=True)
+            historical_df = historical_df.tail(lookback).copy().reset_index(drop=True)
 
             logger.info(f"[_update_kronos_forecast] Using {len(historical_df)} bars for {ticker}")
 
-            # Generate forecast
-            forecast_list, forecast_conf = forecaster.generate_forecast(
+            # Generate forecast at the ticker's timeframe interval using the
+            # shared helper so Order Flow and the Candlesticks tab always
+            # produce identically-shaped forecasts.
+            from model.prediction import forecast_dataframe
+
+            pred_df = forecast_dataframe(
                 historical_df,
-                pred_len=pred_len,
-                lookback=lookback,
-                sample_count=sample_count,
-                temperature=temperature,
-                top_p=top_p
+                effective_timeframe,
+                lookback,
+                pred_len,
+                predictor_obj=forecaster,
+                sample_count=int(sample_count),
+                temperature=float(temperature),
+                top_p=float(top_p),
+                verbose=False,
             )
 
-            if forecast_list is not None and forecast_conf is not None:
-                # Store forecast per ticker
-                forecast_summary = forecaster.get_forecast_summary(forecast_list, historical_df, sample_count)
-                s["kronos_forecasts_cache"][ticker] = {
-                    "forecast_df": forecast_list,
-                    "forecast_summary": forecast_summary
+            if pred_df is not None and len(pred_df) > 0 and "close" in pred_df.columns:
+                current_close = float(historical_df["close"].iloc[-1])
+                predicted_close = float(pred_df["close"].iloc[-1])
+                change_pct = (
+                    (predicted_close - current_close) / current_close * 100.0
+                    if current_close else 0.0
+                )
+                forecast_summary = {
+                    "change_pct": change_pct,
+                    "current_close": current_close,
+                    "predicted_close": predicted_close,
+                    "timeframe": effective_timeframe,
+                    "lookback": lookback,
+                    "pred_len": pred_len,
                 }
-                if forecast_summary:
-                    logger.info(f"[_update_kronos_forecast] ✓ Forecast updated for {ticker}: "
-                              f"change_pct={forecast_summary.get('change_pct', 0):.2f}%")
-                else:
-                    logger.warning(f"[_update_kronos_forecast] ✓ Forecast data generated for {ticker} but summary is None")
+                entry = {
+                    "forecast_df": pred_df,
+                    "forecast_summary": forecast_summary,
+                }
+                # Consumers (Order Flow table, Telegram alerts) look tickers up
+                # by display-normalized name ("SPX"), while ticker_history may
+                # hold the $-prefixed form ("$SPX"). Store both so the
+                # prediction is always found.
+                _cache_key = _normalize_display_symbol(ticker)
+                s["kronos_forecasts_cache"][_cache_key] = entry
+                if _cache_key != ticker:
+                    s["kronos_forecasts_cache"][ticker] = entry
+                logger.info(
+                    f"[_update_kronos_forecast] ✓ Forecast updated for {ticker}: "
+                    f"timeframe={effective_timeframe}, lookback={lookback}, "
+                    f"pred_len={pred_len}, change_pct={change_pct:.2f}%"
+                )
             else:
-                logger.warning(f"[_update_kronos_forecast] Forecast generation returned None for {ticker}")
+                logger.warning(f"[_update_kronos_forecast] Forecast generation returned no data for {ticker}")
 
-        # Update timestamp
-        s["_kronos_update_ts"] = _time_mod.time()
         logger.info("[_update_kronos_forecast] ✓ All tickers forecast updates complete")
 
     except Exception as e:
@@ -1131,43 +1184,21 @@ def render_atm_order_flow_grid():
 
     update_flow_cache()
 
-    # Periodic Kronos forecast refresh (default every 5 minutes, market hours only).
-    _now = _time_mod.time()
-    if (
-        s.get("kronos_enabled", False)
-        and s.get("kronos_forecaster")
-        and is_market_open()
-        and (_now - s.get("_kronos_update_ts", 0.0)) >= _KRONOS_UPDATE_INTERVAL
+    # Manual refresh button for the per-ticker Kronos forecast cache
+    if st.button(
+        "🔄 Refresh All Kronos Forecasts",
+        help="Recompute Kronos forecasts for every tracked ticker",
+        key="refresh_kronos_forecast_flow",
     ):
         try:
-            _update_kronos_forecast()
-        except Exception as _kronos_exc:  # never let forecasting break the grid
-            logger.warning("[Kronos] periodic forecast refresh failed: %s", _kronos_exc)
+            ensure_kronos_forecaster()
 
-    # Manual refresh button for Kronos forecast
-    if st.button("🔄 Refresh Kronos Forecast", help="Manually refresh Kronos forecast"):
-        try:
-            s = st.session_state
-
-            # Initialize Kronos forecaster if not exists
-            if "kronos_forecaster" not in s or not s.get("kronos_forecaster"):
-                logger.info("[Manual Refresh] Initializing Kronos forecaster")
-                from model import Kronos, KronosTokenizer
-                tokenizer = KronosTokenizer.from_pretrained('.//model/kronos_tokenizer')
-                model = Kronos.from_pretrained('.//model/kronos_model')
-                s["kronos_forecaster"] = KronosPredictor(model, tokenizer, device=_kronos_device(), max_context=512)
-                logger.info("[Manual Refresh] Kronos forecaster initialized successfully")
-
-            # Initialize session state if not exists
-            if "kronos_enabled" not in s:
-                s["kronos_enabled"] = True
-
-            if s.get("kronos_enabled", False):
+            if s.get("kronos_enabled", True):
                 _update_kronos_forecast()
-                st.success("Kronos forecast refreshed!")
+                st.success("Kronos forecasts refreshed!")
             else:
-                st.warning("Kronos forecast is enabled by default, but no historical data available for predictions. Make sure you have 5-minute OHLCV parquet files in ~/.local/share/gex_app/candles/")
-                logger.info("[Manual Refresh] Kronos enabled but no data available")
+                st.warning("Kronos forecast is disabled. Enable it in the sidebar to compute forecasts.")
+                logger.info("[Manual Refresh] Kronos disabled; skipping forecast update")
         except Exception as e:
             st.error(f"Failed to refresh forecast: {e}")
             logger.error(f"[Manual Refresh] Error: {e}", exc_info=True)
@@ -1241,12 +1272,10 @@ def render_atm_order_flow_grid():
         (r["Ticker"],
          r["Expiration"],
          r["Support"], r["Resistance"],
-         r.get("Net Flow"), r.get("Flow Ratio"),
          r.get("Kronos Forecast"),
          r.get("OI + Vol Support"), r.get("OI + Vol Resistance"),
-         r.get("Has Institutional"),
-          r.get("Spot"), r.get("_put_wall"), r.get("_call_wall"),
-          tuple(sorted((_wall_stability.get(r["Ticker"]) or {}).items())))
+         r.get("Spot"), r.get("_put_wall"), r.get("_call_wall"),
+         tuple(sorted((_wall_stability.get(r["Ticker"]) or {}).items())))
         for r in rows
     )
     data_hash = hash(data_key)

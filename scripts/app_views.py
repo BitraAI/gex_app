@@ -471,6 +471,9 @@ def render_sidebar():
                 symbol = st.session_state.get("symbol", "")
             else:
                 symbol = st.text_input("Enter ticker", key="add_ticker_input", label_visibility="collapsed").upper()
+                # Ensure index symbols ($SPX, $RUT, etc.) are stored with $ prefix for parquet file matching
+                if symbol in INDEX_SYMBOLS and not symbol.startswith("$"):
+                    symbol = f"${symbol}"
                 if symbol and symbol in ticker_history:
                     st.session_state[dup_key] = symbol
                     st.rerun()
@@ -478,7 +481,12 @@ def render_sidebar():
             if ticker_history:
                 to_remove = st.selectbox("Select ticker to remove", ticker_history, label_visibility="collapsed")
                 if st.button("Remove", width='stretch'):
-                    ticker_history.remove(to_remove)
+                    # Normalize removal to handle both $-prefixed and non-prefixed index symbols
+                    normalized_remove = to_remove.lstrip("$") if to_remove.lstrip("$") in INDEX_SYMBOLS else to_remove
+                    if normalized_remove in ticker_history:
+                        ticker_history.remove(normalized_remove)
+                    elif to_remove in ticker_history:
+                        ticker_history.remove(to_remove)
                     st.session_state.ticker_history = ticker_history
                     _save_ticker_history(ticker_history)
                     sync_index_poller()

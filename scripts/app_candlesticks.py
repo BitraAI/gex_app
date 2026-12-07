@@ -7,19 +7,21 @@ caption); do not reorder.
 """
 import logging
 
-import time
-
 import pandas as pd
 import streamlit as st
 
 from scripts import client as client_mod
-from scripts._constants import (STREAM_SYMBOL_MAP, INDEX_QUOTE_MAP, INDEX_SYMBOLS)
-from scripts._utils import floor_dataframe_timestamps, compute_current_bucket, extract_quote_last
+from scripts._constants import STREAM_SYMBOL_MAP, INDEX_SYMBOLS
+from scripts._utils import floor_dataframe_timestamps, compute_current_bucket
 from scripts.client import load_candle_cache
 from scripts.chart_component import render_chart, render_chart_host
-from scripts.flow import _ticker_analytics_cache, ensure_atm_streaming, run_async, maybe_refresh_ticker_walls
-from scripts.option_streaming_service import (_normalize_display_symbol,
-                                              _get_stream_symbol)
+from scripts.flow import (
+    _ticker_analytics_cache,
+    ensure_atm_streaming,
+    ensure_kronos_forecaster,
+    maybe_refresh_ticker_walls,
+)
+from scripts.option_streaming_service import _normalize_display_symbol
 from scripts.app_data import _candles_need_refresh, refresh_candles
 
 logger = logging.getLogger(__name__)
@@ -81,16 +83,121 @@ def render_candlesticks_frag():
         # Only show historical data, no live streaming controls
         symbol = s.get("symbol", "SPY")
 
-        # Create row layout for controls - timeframe and indicators on same row
+        # Create row layout for controls - timeframe and indicators
         row1, row2 = st.columns([1, 3])
 
         with row1:
-            timeframe = st.selectbox("Timeframe", list(TIMEFRAMES.keys()), index=2, label_visibility="collapsed", width=100)
-        
+            # Update timeframe in session state when changed
+            timeframe = st.selectbox(
+                "Timeframe",
+                list(TIMEFRAMES.keys()),
+                index=2,
+                label_visibility="collapsed",
+                width=100,
+                key=f"candle_timeframe_select_{symbol}",
+            )
+            if timeframe != s.get("candle_timeframe", "5m"):
+                s["candle_timeframe"] = timeframe
+
         with row2:
             indicator_options = ["SMA 20", "SMA 50", "EMA 20", "EMA 50", "EMA 200", "Volume Profile", "VWAP", "Half Trend", "Volume", "Andean Squeeze", "Exponential Envelopes"]
-            selected_indicators = st.multiselect("Indicators", indicator_options, default=["Andean Squeeze", "Exponential Envelopes", "EMA 50"], label_visibility="collapsed")
-        
+            selected_indicators = st.multiselect(
+                "Indicators",
+                indicator_options,
+                default=["Andean Squeeze", "Exponential Envelopes", "EMA 50"],
+                label_visibility="collapsed",
+                key=f"candle_indicators_{symbol}",
+            )
+
+        # Kronos Lookback, Prediction Length, and Refresh Forecast button on one line
+        col1, col2, col3 = st.columns([1, 1, 1])
+        with col1:
+            # Kronos Lookback slider
+            lookback = st.slider(
+                "Kronos Lookback",
+                min_value=128,
+                max_value=500,
+                value=240,
+                step=4,
+                key=f"kronos_lookback_{symbol}",
+                help="Number of historical periods to use for Kronos predictions"
+            )
+
+        with col2:
+            # Kronos Prediction Length slider
+            pred_len = st.slider(
+                "Prediction Length",
+                min_value=12,
+                max_value=120,
+                value=12,
+                step=12,
+                key=f"kronos_predlen_{symbol}",
+                help="Number of predictions to generate"
+            )
+
+        with col3:
+            # Manual refresh button for Kronos forecast
+            if st.button(
+                "🔄 Refresh Kronos Forecast",
+                help="Manually refresh Kronos forecast",
+                key=f"refresh_kronos_forecast_{symbol}",
+            ):
+                try:
+                    import model.prediction as pred_mod
+
+                    s = st.session_state
+                    current_ticker = symbol
+                    current_timeframe = timeframe
+                    lookback_value = s.get(f"kronos_lookback_{current_ticker}", 240)
+                    pred_len_value = s.get(f"kronos_predlen_{current_ticker}", 12)
+
+                    # Ensure the Kronos predictor is loaded before forecasting.
+                    # Reuse the single session-wide forecaster so we don't
+                    # hold two copies of the model in memory.
+                    if getattr(pred_mod, "predictor", None) is None:
+                        pred_mod.predictor = ensure_kronos_forecaster()
+
+                    # Generate prediction with selected parameters
+                    logger.info(f"[Candlesticks] Generating Kronos forecast for {current_ticker} ({current_timeframe})")
+                    pred_df, formatted_df, expected_return, max_drawdown, volatility = pred_mod.generate_prediction(
+                        current_ticker, current_timeframe, lookback_value, pred_len_value
+                    )
+
+                    # Current price is the last *historical* close (the same
+                    # baseline generate_prediction used for expected return),
+                    # not the first predicted bar's open.
+                    _hist = s.get("candle_dataframes", {}).get(
+                        f"{current_ticker}|{current_timeframe}"
+                    )
+                    if _hist is None or _hist.empty:
+                        _hist = load_candle_cache(current_ticker, current_timeframe)
+                    current_price = (
+                        float(_hist["close"].iloc[-1]) if not _hist.empty else None
+                    )
+                    pred_close = (
+                        pred_df['close'].iloc[-1]
+                        if len(pred_df) > 0 and 'close' in pred_df.columns
+                        else None
+                    )
+
+                    # Store results in session state; they are rendered below
+                    # the candlestick chart / indicators.
+                    s[f"kronos_result_{symbol}"] = {
+                        "ok": True,
+                        "ticker": current_ticker,
+                        "timeframe": current_timeframe,
+                        "formatted": formatted_df,
+                        "current_price": current_price,
+                        "predicted_price": pred_close,
+                        "expected_return": expected_return,
+                        "max_drawdown": max_drawdown,
+                        "volatility": volatility,
+                    }
+
+                except Exception as e:
+                    s[f"kronos_result_{symbol}"] = {"ok": False, "error": str(e)}
+                    logger.error(f"[Candlesticks] Error: {e}", exc_info=True)
+
         # Refresh the cache from the API when the existing on-disk bars are
         # stale relative to the user's chosen timeframe. The chart fragment
         # renders every 1s, so we need a gate that doesn't hammer the TDA REST
@@ -170,71 +277,11 @@ def render_candlesticks_frag():
             return
 
         # --- Start streaming services (equity + ATM option) ---
+        # ensure_atm_streaming() also refreshes index/proxy spots through the
+        # shared ~10 s REST gates, so the candlestick fragment does not need
+        # its own copy of the quote-polling logic.
         stream_symbol = STREAM_SYMBOL_MAP.get(symbol.upper().lstrip("$"), symbol)
         ensure_atm_streaming(stream_symbol)
-
-        # Periodically refresh spots for all tickers (throttled ~10 s,
-        # sharing gates with ensure_atm_streaming above)
-        atm_svc = st.session_state.get("atm_option_service")
-        _first_exp = st.session_state.get("selected_expiration")
-        _first_exp = _first_exp[0] if isinstance(_first_exp, list) and _first_exp else (_first_exp if isinstance(_first_exp, str) else None)
-        if atm_svc and atm_svc.is_running and _first_exp:
-            _now = time.time()
-            # Shared throttle with ensure_atm_streaming (called just above):
-            # whichever block fires first wins the ~10 s window, so the two
-            # paths never double-fetch the same equity quotes (they used to
-            # stack a 2 s cadence on top of the 10 s one, doubling REST use).
-            _last_spot_refresh = s.get("_spot_fetch_ts", 0)
-            if _now - _last_spot_refresh >= 10:
-                s["_spot_fetch_ts"] = _now
-                _all_tickers = s.get("ticker_history", [])
-                _stream_symbols = [_get_stream_symbol(t) for t in _all_tickers]
-                try:
-                    from scripts.client import fetch_quotes
-                    quote_resp = run_async(fetch_quotes(s.client, _stream_symbols))
-                    for disp_sym, stream_sym in zip(_all_tickers, _stream_symbols):
-                        _disp_upper = _normalize_display_symbol(disp_sym)
-                        qd = quote_resp.get(stream_sym, {}) or {}
-                        quote = qd.get("quote", {}) or qd.get(stream_sym, {})
-                        last = extract_quote_last(quote)
-                        if last is not None:
-                            spot = float(last)
-                            if _disp_upper in INDEX_QUOTE_MAP:
-                                # The ETF-proxy price (SPY) drives the index
-                                # ticker's OCC subscription strikes, not its
-                                # displayed index-level spot.
-                                atm_svc.set_ticker_proxy_spot(_disp_upper, spot)
-                                continue
-                            s.spot_cache[_disp_upper] = spot
-                            # Also update ATM service
-                            atm_svc.set_ticker_spot(_disp_upper, spot)
-
-                    # Fetch actual index quotes for SPX, RUT, NDX — shared
-                    # throttle with ensure_atm_streaming's index gate.
-                    _idx_fetch = []
-                    _idx_disp_map = {}
-                    for _t in _all_tickers:
-                        _t_upper = _normalize_display_symbol(_t)
-                        if _t_upper in INDEX_QUOTE_MAP:
-                            _iq = INDEX_QUOTE_MAP[_t_upper]
-                            _idx_fetch.append(_iq)
-                            _idx_disp_map[_iq] = _t_upper
-                    if _idx_fetch and _now - s.get("_idx_spot_fetch_ts", 0) >= 10:
-                        s["_idx_spot_fetch_ts"] = _now
-                        try:
-                            idx_resp = run_async(fetch_quotes(s.client, _idx_fetch))
-                            for _iq, _disp_upper in _idx_disp_map.items():
-                                qd = idx_resp.get(_iq, {}) or {}
-                                quote = qd.get("quote", {}) or qd.get(_iq, {})
-                                last = extract_quote_last(quote)
-                                if last is not None:
-                                    spot = float(last)
-                                    s.spot_cache[_disp_upper] = spot
-                                    atm_svc.set_ticker_spot(_disp_upper, spot)
-                        except Exception as e:
-                            logger.warning(f"index quote fetch failed: {e}")
-                except Exception:
-                    pass
 
         # Feed spot from equity stream to ATM option service
         # Normalize chart_df["datetime"] to int64 for merging
@@ -531,3 +578,33 @@ def render_candlesticks_frag():
             )
         st.caption(f"{s.candlestick_label} bars ({len(s.candlestick_data)})")
 
+        # --- Kronos forecast results (rendered below the chart + indicators) ---
+        _kronos_result = s.get(f"kronos_result_{symbol}")
+        if _kronos_result:
+            if _kronos_result.get("ok"):
+                st.success(
+                    f"Kronos forecast refreshed for "
+                    f"{_kronos_result.get('ticker', symbol)} "
+                    f"({_kronos_result.get('timeframe', timeframe)})!"
+                )
+                if _kronos_result.get("formatted") is not None:
+                    _kronos_display = _kronos_result["formatted"].copy()
+                    _ohlc_cols = [c for c in ("open", "high", "low", "close") if c in _kronos_display.columns]
+                    if _ohlc_cols:
+                        _kronos_display[_ohlc_cols] = _kronos_display[_ohlc_cols].round(2)
+                    if "volume" in _kronos_display.columns:
+                        _kronos_display["volume"] = _kronos_display["volume"].round(0)
+                    st.dataframe(_kronos_display, hide_index=True)
+                st.markdown(f"**Summary for {_kronos_result.get('ticker', symbol)}:**")
+                if _kronos_result.get("current_price") is not None:
+                    st.markdown(f"Current Price: ${_kronos_result['current_price']:.2f}")
+                if _kronos_result.get("predicted_price") is not None:
+                    st.markdown(f"Predicted Price: ${_kronos_result['predicted_price']:.2f}")
+                if _kronos_result.get("expected_return") is not None:
+                    st.markdown(f"Expected Return: {_kronos_result['expected_return']:.2f}%")
+                if _kronos_result.get("max_drawdown") is not None:
+                    st.markdown(f"Maximum Drawdown: {_kronos_result['max_drawdown']:.2f}%")
+                if _kronos_result.get("volatility") is not None:
+                    st.markdown(f"Volatility: {_kronos_result['volatility']:.2f}%")
+            else:
+                st.error(f"Failed to refresh forecast: {_kronos_result.get('error')}")
