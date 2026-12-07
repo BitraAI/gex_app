@@ -587,6 +587,8 @@ def render_candlesticks_frag():
                     f"{_kronos_result.get('ticker', symbol)} "
                     f"({_kronos_result.get('timeframe', timeframe)})!"
                 )
+                # Prepare forecast display
+                styled_df = None
                 if _kronos_result.get("formatted") is not None:
                     _kronos_display = _kronos_result["formatted"].copy()
                     _ohlc_cols = [c for c in ("open", "high", "low", "close") if c in _kronos_display.columns]
@@ -594,8 +596,13 @@ def render_candlesticks_frag():
                         _kronos_display[_ohlc_cols] = _kronos_display[_ohlc_cols].round(2)
                     if "volume" in _kronos_display.columns:
                         _kronos_display["volume"] = _kronos_display["volume"].round(0)
-                    # Color close column: green if > Spot/current_price else red
                     current_price = _kronos_result.get("current_price")
+                    fmt = {}
+                    for col in ("open", "high", "low", "close"):
+                        if col in _kronos_display.columns:
+                            fmt[col] = "{:.2f}"
+                    if "volume" in _kronos_display.columns:
+                        fmt["volume"] = "{:.0f}"
                     if "close" in _kronos_display.columns and current_price is not None:
                         def _color_close(v):
                             if pd.isna(v):
@@ -604,34 +611,25 @@ def render_candlesticks_frag():
                                 return "background-color:#90EE90;" if float(v) > float(current_price) else "background-color:#FFB6C1;"
                             except Exception:
                                 return ""
-                        fmt = {}
-                        for col in ("open", "high", "low", "close"):
-                            if col in _kronos_display.columns:
-                                fmt[col] = "{:.2f}"
-                        if "volume" in _kronos_display.columns:
-                            fmt["volume"] = "{:.0f}"
                         styled_df = _kronos_display.style.map(_color_close, subset=["close"]).format(fmt)
-                        st.dataframe(styled_df, hide_index=True, use_container_width=True)
                     else:
-                        # Apply formatting even without coloring
-                        fmt = {}
-                        for col in ("open", "high", "low", "close"):
-                            if col in _kronos_display.columns:
-                                fmt[col] = "{:.2f}"
-                        if "volume" in _kronos_display.columns:
-                            fmt["volume"] = "{:.0f}"
                         styled_df = _kronos_display.style.format(fmt)
+                # Layout: forecast table left, summary right
+                cols = st.columns([4, 1])
+                with cols[0]:
+                    if styled_df is not None:
                         st.dataframe(styled_df, hide_index=True, use_container_width=True)
-                st.markdown(f"**Summary for {_kronos_result.get('ticker', symbol)}:**")
-                if _kronos_result.get("current_price") is not None:
-                    st.markdown(f"Current Price: ${_kronos_result['current_price']:.2f}")
-                if _kronos_result.get("predicted_price") is not None:
-                    st.markdown(f"Predicted Price: ${_kronos_result['predicted_price']:.2f}")
-                if _kronos_result.get("expected_return") is not None:
-                    st.markdown(f"Expected Return: {_kronos_result['expected_return']:.2f}%")
-                if _kronos_result.get("max_drawdown") is not None:
-                    st.markdown(f"Maximum Drawdown: {_kronos_result['max_drawdown']:.2f}%")
-                if _kronos_result.get("volatility") is not None:
-                    st.markdown(f"Volatility: {_kronos_result['volatility']:.2f}%")
+                with cols[1]:
+                    st.markdown(f"**Summary for {_kronos_result.get('ticker', symbol)}:**")
+                    if _kronos_result.get("current_price") is not None:
+                        st.markdown(f"Current Price: ${_kronos_result['current_price']:.2f}")
+                    if _kronos_result.get("predicted_price") is not None:
+                        st.markdown(f"Predicted Price: ${_kronos_result['predicted_price']:.2f}")
+                    if _kronos_result.get("expected_return") is not None:
+                        st.markdown(f"Expected Return: {_kronos_result['expected_return']:.2f}%")
+                    if _kronos_result.get("max_drawdown") is not None:
+                        st.markdown(f"Maximum Drawdown: {_kronos_result['max_drawdown']:.2f}%")
+                    if _kronos_result.get("volatility") is not None:
+                        st.markdown(f"Volatility: {_kronos_result['volatility']:.2f}%")
             else:
                 st.error(f"Failed to refresh forecast: {_kronos_result.get('error')}")
