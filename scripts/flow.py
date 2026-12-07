@@ -920,7 +920,7 @@ def _update_kronos_forecast_for_ticker(ticker: str) -> None:
 
 
 def _maybe_update_kronos_on_zone() -> None:
-    """If spot enters a stable GEX wall support/resistance zone, refresh Kronos forecast and send Telegram alert."""
+    """If spot is inside a stable GEX wall support/resistance zone, refresh Kronos forecast."""
     s = st.session_state
     atm_svc = s.get("atm_option_service")
     if not atm_svc:
@@ -935,14 +935,6 @@ def _maybe_update_kronos_on_zone() -> None:
     _zone_state = s.get("_kronos_zone_state", {})
     now = _time_mod.time()
     min_interval = 60  # seconds
-
-    # Telegram config check
-    telegram_configured = False
-    try:
-        from scripts import config
-        telegram_configured = bool(config.TELEGRAM_BOT_TOKEN and config.TELEGRAM_CHAT_ID)
-    except Exception:
-        pass
 
     for t in ticker_history:
         t_upper = _normalize_display_symbol(t)
@@ -987,33 +979,6 @@ def _maybe_update_kronos_on_zone() -> None:
                 try:
                     _update_kronos_forecast_for_ticker(t_upper)
                     _zone_last_update[t_upper] = now
-
-                    # Get forecast for alert
-                    forecast_val = None
-                    kronos_cache = s.get("kronos_forecasts_cache", {})
-                    entry = kronos_cache.get(t_upper)
-                    if entry and entry.get("forecast_df") is not None:
-                        try:
-                            df = entry["forecast_df"]
-                            if len(df) > 0 and "close" in df.columns:
-                                forecast_val = float(df["close"].iloc[-1])
-                        except Exception:
-                            forecast_val = None
-
-                    # Send Telegram alert on zone entry
-                    if zone_entry and telegram_configured and forecast_val is not None:
-                        try:
-                            from scripts import telegram_alerts
-                            zone_type = "Support" if side == "put" else "Resistance"
-                            alert_msg = (
-                                f"ZONE ENTRY | {t_upper} | Spot: {spot:.2f} | "
-                                f"{zone_type}: {wall_price:.2f} | Kronos Forecast: ${forecast_val:.2f}"
-                            )
-                            telegram_alerts.send_telegram_alerts([alert_msg])
-                            logger.info(f"[Kronos Zone] Telegram alert sent for {t_upper} zone entry.")
-                        except Exception as e:
-                            logger.warning(f"[Kronos Zone] Failed to send Telegram alert for {t_upper}: {e}", exc_info=True)
-
                     logger.info(f"[Kronos Zone] Kronos forecast refreshed for {t_upper} due to zone {'entry' if zone_entry else 'update'}.")
                 except Exception as e:
                     logger.warning(f"[Kronos Zone] Failed to refresh Kronos forecast for {t_upper}: {e}", exc_info=True)
