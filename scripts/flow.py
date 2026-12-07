@@ -902,6 +902,133 @@ def _update_kronos_forecast() -> None:
     except Exception as e:
         logger.warning("[_update_kronos_forecast] Failed to update Kronos forecasts: %s", e, exc_info=True)
 
+
+def _update_kronos_forecast_for_ticker(ticker: str) -> None:
+    """Update Kronos forecast for a single ticker by temporarily narrowing ticker_history."""
+    s = st.session_state
+    original_history = s.get("ticker_history", []).copy()
+    try:
+        # Temporarily set history to just this ticker so _update_kronos_forecast processes it
+        s["ticker_history"] = [ticker]
+        _update_kronos_forecast()
+    finally:
+        # Restore original history
+        if original_history:
+            s["ticker_history"] = original_history
+        else:
+            s.pop("ticker_history", None)
+
+
+def _maybe_update_kronos_on_zone() -> None:
+    """If spot enters a stable GEX wall support/resistance zone, refresh Kronos forecast and send Telegram alert."""
+    s = st.session_state
+    atm_svc = s.get("atm_option_service")
+    if not atm_svc:
+        return
+
+    ticker_history = s.get("ticker_history", [])
+    if not ticker_history:
+        return
+
+    # Track last update and zone entry state
+    _zone_last_update = s.get("_kronos_zone_last_update", {})
+    _zone_state = s.get("_kronos_zone_state", {})
+    now = _time_mod.time()
+    min_interval = 60  # seconds
+
+    # Telegram config check
+    telegram_configured = False
+    try:
+        from scripts import config
+        telegram_configured = bool(config.TELEGRAM_BOT_TOKEN and config.TELEGRAM_CHAT_ID)
+    except Exception:
+        pass
+
+    for t in ticker_history:
+        t_upper = _normalize_display_symbol(t)
+        snap = atm_svc.get_ticker_snapshot(t_upper)
+        if not snap:
+            continue
+        spot = snap.get("spot")
+        put_wall = snap.get("put_wall")
+        call_wall = snap.get("call_wall")
+        if not spot or spot <= 0:
+            continue
+
+        spacing = get_strike_spacing(spot)
+        zone = spacing * 0.25
+
+        in_put_zone = (
+            put_wall is not None
+            and put_wall < spot < put_wall + zone
+            and _wall_is_stable(t_upper, "put")
+        )
+        in_call_zone = (
+            call_wall is not None
+            and call_wall > spot > call_wall - zone
+            and _wall_is_stable(t_upper, "call")
+        )
+
+        in_zone = in_put_zone or in_call_zone
+        side = "put" if in_put_zone else "call" if in_call_zone else None
+        wall_price = put_wall if in_put_zone else call_wall if in_call_zone else None
+
+        prev = _zone_state.get(t_upper, {"in_zone": False, "side": None})
+        prev_in_zone = prev.get("in_zone", False)
+        prev_side = prev.get("side")
+
+        zone_entry = in_zone and (not prev_in_zone or prev_side != side)
+
+        if in_zone:
+            last = _zone_last_update.get(t_upper, 0)
+            need_refresh = zone_entry or (now - last >= min_interval)
+            if need_refresh:
+                logger.info(f"[Kronos Zone] Spot in {'put' if in_put_zone else 'call'} zone for {t_upper} (spot={spot:.2f}). Refreshing Kronos forecast.")
+                try:
+                    _update_kronos_forecast_for_ticker(t_upper)
+                    _zone_last_update[t_upper] = now
+
+                    # Get forecast for alert
+                    forecast_val = None
+                    kronos_cache = s.get("kronos_forecasts_cache", {})
+                    entry = kronos_cache.get(t_upper)
+                    if entry and entry.get("forecast_df") is not None:
+                        try:
+                            df = entry["forecast_df"]
+                            if len(df) > 0 and "close" in df.columns:
+                                forecast_val = float(df["close"].iloc[-1])
+                        except Exception:
+                            forecast_val = None
+
+                    # Send Telegram alert on zone entry
+                    if zone_entry and telegram_configured and forecast_val is not None:
+                        try:
+                            from scripts import telegram_alerts
+                            zone_type = "Support" if side == "put" else "Resistance"
+                            alert_msg = (
+                                f"ZONE ENTRY | {t_upper} | Spot: {spot:.2f} | "
+                                f"{zone_type}: {wall_price:.2f} | Kronos Forecast: ${forecast_val:.2f}"
+                            )
+                            telegram_alerts.send_telegram_alerts([alert_msg])
+                            logger.info(f"[Kronos Zone] Telegram alert sent for {t_upper} zone entry.")
+                        except Exception as e:
+                            logger.warning(f"[Kronos Zone] Failed to send Telegram alert for {t_upper}: {e}", exc_info=True)
+
+                    logger.info(f"[Kronos Zone] Kronos forecast refreshed for {t_upper} due to zone {'entry' if zone_entry else 'update'}.")
+                except Exception as e:
+                    logger.warning(f"[Kronos Zone] Failed to refresh Kronos forecast for {t_upper}: {e}", exc_info=True)
+
+            # Update zone state
+            _zone_state[t_upper] = {"in_zone": True, "side": side}
+        else:
+            # Reset state when leaving zone
+            if prev_in_zone:
+                _zone_state[t_upper] = {"in_zone": False, "side": None}
+
+    s["_kronos_zone_last_update"] = _zone_last_update
+    s["_kronos_zone_state"] = _zone_state
+
+
 # ---------------------------------------------------------------------------
 # Periodic ticker poller
 # ---------------------------------------------------------------------------
@@ -1498,6 +1625,9 @@ def render_flow_frag():
     # Drive wall refreshes from the *streaming* spot the grid displays,
     # so the Support/Resistance lines track the live price in real time.
     maybe_refresh_walls()
+    
+    # Auto-refresh Kronos forecast when spot enters a stable GEX wall zone
+    _maybe_update_kronos_on_zone()
     
     # Generate and send Telegram alerts for qualifying BUY signals
     _maybe_send_telegram_alerts()
