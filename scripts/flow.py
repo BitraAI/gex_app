@@ -1247,17 +1247,22 @@ def render_atm_order_flow_grid():
             if t_upper in kronos_forecasts:
                 forecast_data = kronos_forecasts[t_upper].get("forecast_df")
                 if forecast_data is not None and len(forecast_data) > 0:
-                    # Extract the latest prediction value: pred_df[['close']].to_numpy().reshape(1, -1)
-                    pred_values = forecast_data[['close']].to_numpy().reshape(1, -1)
+                    # Extract close and open values: pred_df[['close', 'open']].to_numpy().reshape(1, -1)
+                    pred_values = forecast_data[['close', 'open']].to_numpy().reshape(1, -1)
                     if pred_values.size > 0:
-                        latest_pred = pred_values[0, -1]  # Get the last prediction value
-                        rows[-1]["Kronos Forecast"] = latest_pred
+                        latest_close = pred_values[0, -1]  # Get the last prediction value
+                        latest_open = pred_values[0, 0] if pred_values.shape[1] > 0 else None  # Get the first prediction value (open)
+                        rows[-1]["Kronos Forecast"] = latest_close
+                        rows[-1]["Kronos Forecast Open"] = latest_open  # Store open for coloring
                     else:
                         rows[-1]["Kronos Forecast"] = None
+                        rows[-1]["Kronos Forecast Open"] = None
                 else:
                     rows[-1]["Kronos Forecast"] = None
+                    rows[-1]["Kronos Forecast Open"] = None
             else:
                 rows[-1]["Kronos Forecast"] = None
+                rows[-1]["Kronos Forecast Open"] = None
 
     if not rows:
         st.info("No tickers tracked yet. Add tickers on the main GammaEx page first.")
@@ -1294,6 +1299,29 @@ def render_atm_order_flow_grid():
     # (see render_flow_legend_and_style for the `.flow-grid` CSS).
     def _fmt_money(v):
         return f"${v:,.2f}" if v is not None else ""
+
+    def _kronos_forecast_colorer(r):
+        """Kronos Forecast column coloring based on prediction direction:
+        
+        - GREEN: close > open (bullish prediction, upward movement expected)
+        - RED: close < open (bearish prediction, downward movement expected)
+        - Default: no color applied if open value is unavailable
+        """
+        forecast = r.get("Kronos Forecast")
+        forecast_open = r.get("Kronos Forecast Open")
+
+        if forecast is None or forecast_open is None:
+            return ""
+
+        # Check if close > open for bullish prediction (green)
+        if forecast > forecast_open:
+            return "background-color:#90EE90;"  # Light green for bullish
+
+        # Check if close < open for bearish prediction (red)
+        if forecast < forecast_open:
+            return "background-color:#FFB6C1;"  # Light red for bearish
+
+        return ""
 
     def _spot_cell_colorer(r):
         """SPOT column zone coloring — fires only inside a *stable* GEX
@@ -1339,7 +1367,7 @@ def render_atm_order_flow_grid():
         ("Expiration", "center", lambda v: html.escape(format_expiration(v)) if v else "", None, None, None),
         ("Support", "right", None, None, None, None),
         ("Resistance", "right", None, None, None, None),
-        ("Kronos Forecast", "right", lambda v: f"${v:,.2f}" if v is not None else "", None, None, None),
+        ("Kronos Forecast", "right", lambda v: f"${v:,.2f}" if v is not None else "", _kronos_forecast_colorer, None, None),
         ("OI + Vol Support", "right", lambda v: f"${v:,.2f}" if v is not None else "", None, None, None),
         ("OI + Vol Resistance", "right", lambda v: f"${v:,.2f}" if v is not None else "", None, None, None),
     ]
