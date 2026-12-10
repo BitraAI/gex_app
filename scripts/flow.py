@@ -82,13 +82,16 @@ _WALL_RECOMPUTE_MIN_INTERVAL = 30.0    # sec — hard floor between wall refresh
 _WALL_RECOMPUTE_MAX_INTERVAL = 180.0   # sec — freshness floor in quiet markets
 _WALL_FULL_RECOMPUTE_INTERVAL = 300.0  # sec — full analytics refresh
 
-# Initialize Kronos forecast parameters
-if "kronos_params" not in st.session_state:
-    st.session_state["kronos_params"] = {
-        "sample_count": 5,
-        "temperature": 1.0,
-        "top_p": 0.9
-    }
+# GEX-zone auto-forecast settings.  When spot trades into a stable call/put
+# wall range, that ticker's Kronos Forecast column is recomputed through
+# model.prediction.generate_prediction with these values (the batch defaults).
+_KRONOS_ZONE_TIMEFRAME = "5m"
+_KRONOS_ZONE_LOOKBACK = 256
+_KRONOS_ZONE_PRED_LEN = 4
+_KRONOS_ZONE_SAMPLE_COUNT = 1
+_KRONOS_ZONE_TEMPERATURE = 1.0
+_KRONOS_ZONE_TOP_P = 0.9
+_KRONOS_ZONE_MIN_INTERVAL = 60.0       # sec — throttle between zone refreshes
 
 # Initialize session state with default values (will be overridden by app_views.py checkbox)
 if "kronos_enabled" not in st.session_state:
@@ -100,10 +103,10 @@ lookback_key = f"kronos_lookback_{current_ticker}"
 pred_len_key = f"kronos_predlen_{current_ticker}"
 
 if lookback_key not in st.session_state:
-    st.session_state[lookback_key] = 240
+    st.session_state[lookback_key] = 400
 
 if pred_len_key not in st.session_state:
-    st.session_state[pred_len_key] = 12
+    st.session_state[pred_len_key] = 120
 
 def _kronos_device() -> str:
     """Preferred torch device for Kronos inference (GPU when present)."""
@@ -316,7 +319,7 @@ def ensure_atm_streaming(stream_symbol: str):
         _first_exp = _front_exp
         s.selected_expiration = [_front_exp]
 
-    _all_tickers = s.get("ticker_history", [])
+    _all_tickers = s.get("ticker_list", [])
     _current_sym = _normalize_display_symbol(s.get("symbol", ""))
     _normalized = {_normalize_display_symbol(t) for t in _all_tickers}
     if _current_sym and _current_sym not in _normalized:
@@ -567,11 +570,11 @@ def update_flow_cache():
             else:
                 _need_fetch.append(t_upper)
 
-    # Also ensure index symbols from ticker_history + current symbol are
+    # Also ensure index symbols from ticker_list + current symbol are
     # refreshed via REST Quote polling even if the IndexSpotPoller
     # hasn't created an entry yet, and that missing spots for any
     # tracked symbol (index or equity) are fetched on grid render.
-    _all_syms = list(s.get("ticker_history", []))
+    _all_syms = list(s.get("ticker_list", []))
     if current_sym and current_sym not in {_normalize_display_symbol(x) for x in _all_syms}:
         _all_syms.append(current_sym)
     _need_fetch_set = set(_need_fetch)
@@ -715,228 +718,160 @@ def maybe_refresh_walls() -> None:
         _maybe_schedule_wall_refresh(t_upper, spot, now, include_full=True, atm_svc=atm_svc)
 
 
+def _run_kronos_batch(ticker_list: list[str]) -> dict[str, dict]:
+    """Run the shared Kronos batch with the session's already-loaded model.
+
+    ``model.prediction_batch.run_batch`` refreshes each ticker's parquet from
+    Schwab and returns entries ready for ``kronos_forecasts_cache``.  The
+    session forecaster is reused so no second copy of the model is loaded.
+    """
+    from model.prediction_batch import run_batch
+
+    return run_batch(ticker_list, predictor=ensure_kronos_forecaster(), verbose=False)
+
+
+def _store_kronos_forecasts(entries: dict[str, dict]) -> None:
+    """Merge batch results into the cache under raw and normalized names.
+
+    Consumers (Order Flow table, Telegram alerts) look tickers up by their
+    display-normalized name ("SPX"), while ticker_list may hold the
+    $-prefixed form ("$SPX").  Store both keys so the prediction is found.
+    """
+    cache = st.session_state.setdefault("kronos_forecasts_cache", {})
+    for ticker, entry in entries.items():
+        cache_key = _normalize_display_symbol(ticker)
+        cache[cache_key] = entry
+        if cache_key != ticker:
+            cache[ticker] = entry
+
+
 def _update_kronos_forecast() -> None:
     """Refresh the Kronos forecast cache for every tracked ticker.
 
-    Each ticker uses the timeframe, lookback and prediction length selected
-    for it in the Candlesticks tab (falling back to the chart's current
-    timeframe and the tab defaults when the ticker was never opened there).
+    Delegates to :mod:`model.prediction_batch` (the same path as the
+    **🔄 All Kronos Forecasts** button), which refreshes the parquets,
+    runs one batched forecast with the batch module's 5m settings, and returns
+    ready-to-cache entries.
     """
-    import pandas as pd
-    from pathlib import Path
+    ticker_list = [ticker for ticker in st.session_state.get("ticker_list", []) if ticker]
+    if not ticker_list:
+        logger.info("[_update_kronos_forecast] No tickers tracked yet, skipping forecast update")
+        return
 
-    s = st.session_state
-
-    forecaster = ensure_kronos_forecaster()
-
-    logger.info("[_update_kronos_forecast] Starting forecast update process")
-
-    # Check if outside market hours and warn user
     if not is_market_open():
-        logger.info("[_update_kronos_forecast] Current time is outside market hours (after-hours or pre-market)")
-
-    try:
-        # Historical candles are written by scripts/client.py to the repo-level
-        # ``candles/`` directory (see CANDLE_CACHE_DIR there).  Keep the two in
-        # sync so forecasts can actually find the parquet files.
-        CANDLE_CACHE_DIR = Path(__file__).resolve().parent.parent / "candles"
-
-        # Get all tracked tickers
-        ticker_history = s.get("ticker_history", [])
-        if not ticker_history or not ticker_history[0]:
-            logger.info("[_update_kronos_forecast] No tickers tracked yet, skipping forecast update")
-            return
-
-        logger.info(f"[_update_kronos_forecast] Updating Kronos forecasts for {len(ticker_history)} tickers")
-
-        # Forecast sampling settings (shared); timeframe/lookback/pred_len are
-        # resolved per ticker from the Candlesticks tab below.
-        _kronos_params = s.get("kronos_params", {})
-        sample_count = _kronos_params.get("sample_count", 5)
-        temperature = _kronos_params.get("temperature", 1.0)
-        top_p = _kronos_params.get("top_p", 0.9)
-
-        # Fallbacks for tickers that have no per-ticker selection yet: inherit
-        # whatever is currently selected in the Candlesticks tab.
-        current_symbol = s.get("symbol", "SPY")
-        current_timeframe = s.get("candle_timeframe", "5m")
-        default_lookback = int(s.get(f"kronos_lookback_{current_symbol}", 240) or 240)
-        default_pred_len = int(s.get(f"kronos_predlen_{current_symbol}", 12) or 12)
-
         logger.info(
-            f"[_update_kronos_forecast] Running Kronos sampling: "
-            f"sample_count={sample_count}, temperature={temperature}, top_p={top_p}"
+            "[_update_kronos_forecast] Outside market hours; forecasting from the latest cached bars"
         )
 
-        # Initialize forecast cache if not exists
-        if "kronos_forecasts_cache" not in s:
-            s["kronos_forecasts_cache"] = {}
-
-        def _ticker_param(ticker_name, prefix, default):
-            """Read a Candlesticks-tab control for a ticker (with/without '$')."""
-            for name in (ticker_name, ticker_name.lstrip("$")):
-                value = s.get(f"{prefix}_{name}")
-                if value:
-                    return value
-            return default
-
-        # Generate forecasts for each tracked ticker
-        for ticker in ticker_history:
-            # Per-ticker controls from the Candlesticks tab. Its widgets store
-            # state under "<control>_<symbol>" keys, so each ticker keeps its
-            # own timeframe / lookback / prediction length.
-            alt_ticker = ticker.lstrip("$")  # index symbols are stored without "$"
-
-            timeframe = _ticker_param(ticker, "candle_timeframe_select", current_timeframe)
-            lookback = int(_ticker_param(ticker, "kronos_lookback", default_lookback))
-            pred_len = int(_ticker_param(ticker, "kronos_predlen", default_pred_len))
-
-            logger.info(
-                f"[_update_kronos_forecast] Processing ticker: {ticker} "
-                f"(timeframe={timeframe}, lookback={lookback}, pred_len={pred_len})"
-            )
-
-            # Resolve the parquet file for this ticker's timeframe. If the
-            # selected timeframe is missing, fall back through the other
-            # supported timeframes (and try the $-less ticker name too).
-            fallback_order = ["1m", "2m", "5m", "15m", "30m", "1h", "4h", "1d", "1w", "1M"]
-            candidate_timeframes = [timeframe] + [tf for tf in fallback_order if tf != timeframe]
-
-            parquet_path = None
-            effective_timeframe = timeframe
-            for tf in candidate_timeframes:
-                for name in (ticker, alt_ticker):
-                    test_path = CANDLE_CACHE_DIR / f"{name}_{tf}.parquet"
-                    if test_path.exists():
-                        parquet_path = test_path
-                        effective_timeframe = tf
-                        break
-                if parquet_path is not None:
-                    break
-
-            if parquet_path is None:
-                logger.warning(f"[_update_kronos_forecast] No parquet file found for ticker: {ticker}")
-                continue
-
-            if effective_timeframe != timeframe:
-                logger.info(
-                    f"[_update_kronos_forecast] Using {effective_timeframe} parquet file for "
-                    f"{ticker} as fallback (selected {timeframe})"
-                )
-
-            logger.info(f"[_update_kronos_forecast] Loading historical data from: {parquet_path}")
-
-            # Load parquet file
-            try:
-                historical_df = pd.read_parquet(parquet_path)
-            except Exception as e:
-                logger.warning(f"[_update_kronos_forecast] Failed to load parquet file for {ticker}: {e}")
-                continue
-
-            logger.info(f"[_update_kronos_forecast] Loaded {len(historical_df)} rows for {ticker}")
-
-            # Fit the lookback to the data actually available.
-            lookback = min(lookback, len(historical_df))
-            if lookback < 2:
-                logger.warning(f"[_update_kronos_forecast] Insufficient data for {ticker}: {len(historical_df)} rows, skipping")
-                continue
-
-            historical_df = historical_df.tail(lookback).copy().reset_index(drop=True)
-
-            logger.info(f"[_update_kronos_forecast] Using {len(historical_df)} bars for {ticker}")
-
-            # Generate forecast at the ticker's timeframe interval using the
-            # shared helper so Order Flow and the Candlesticks tab always
-            # produce identically-shaped forecasts.
-            from model.prediction import forecast_dataframe
-
-            pred_df = forecast_dataframe(
-                historical_df,
-                effective_timeframe,
-                lookback,
-                pred_len,
-                predictor_obj=forecaster,
-                sample_count=int(sample_count),
-                temperature=float(temperature),
-                top_p=float(top_p),
-                verbose=False,
-            )
-
-            if pred_df is not None and len(pred_df) > 0 and "close" in pred_df.columns:
-                current_close = float(historical_df["close"].iloc[-1])
-                predicted_close = float(pred_df["close"].iloc[-1])
-                change_pct = (
-                    (predicted_close - current_close) / current_close * 100.0
-                    if current_close else 0.0
-                )
-                forecast_summary = {
-                    "change_pct": change_pct,
-                    "current_close": current_close,
-                    "predicted_close": predicted_close,
-                    "timeframe": effective_timeframe,
-                    "lookback": lookback,
-                    "pred_len": pred_len,
-                }
-                entry = {
-                    "forecast_df": pred_df,
-                    "forecast_summary": forecast_summary,
-                }
-                # Consumers (Order Flow table, Telegram alerts) look tickers up
-                # by display-normalized name ("SPX"), while ticker_history may
-                # hold the $-prefixed form ("$SPX"). Store both so the
-                # prediction is always found.
-                _cache_key = _normalize_display_symbol(ticker)
-                s["kronos_forecasts_cache"][_cache_key] = entry
-                if _cache_key != ticker:
-                    s["kronos_forecasts_cache"][ticker] = entry
-                logger.info(
-                    f"[_update_kronos_forecast] ✓ Forecast updated for {ticker}: "
-                    f"timeframe={effective_timeframe}, lookback={lookback}, "
-                    f"pred_len={pred_len}, change_pct={change_pct:.2f}%"
-                )
-            else:
-                logger.warning(f"[_update_kronos_forecast] Forecast generation returned no data for {ticker}")
-
-        logger.info("[_update_kronos_forecast] ✓ All tickers forecast updates complete")
-
-    except Exception as e:
-        logger.warning("[_update_kronos_forecast] Failed to update Kronos forecasts: %s", e, exc_info=True)
-
-
-def _update_kronos_forecast_for_ticker(ticker: str) -> None:
-    """Update Kronos forecast for a single ticker by temporarily narrowing ticker_history."""
-    s = st.session_state
-    original_history = s.get("ticker_history", []).copy()
     try:
-        # Temporarily set history to just this ticker so _update_kronos_forecast processes it
-        s["ticker_history"] = [ticker]
-        _update_kronos_forecast()
-    finally:
-        # Restore original history
-        if original_history:
-            s["ticker_history"] = original_history
-        else:
-            s.pop("ticker_history", None)
+        logger.info(
+            f"[_update_kronos_forecast] Forecasting {len(ticker_list)} ticker(s) via prediction_batch"
+        )
+        entries = _run_kronos_batch(ticker_list)
+    except Exception as e:
+        logger.warning(
+            "[_update_kronos_forecast] Failed to update Kronos forecasts: %s", e, exc_info=True
+        )
+        return
+
+    _store_kronos_forecasts(entries)
+    logger.info(f"[_update_kronos_forecast] ✓ Updated {len(entries)} forecast(s)")
 
 
-def _maybe_update_kronos_on_zone() -> None:
-    """If spot is inside a stable GEX wall support/resistance zone, refresh Kronos forecast."""
+def _last_candle_close(ticker: str, timeframe: str) -> float | None:
+    """Latest cached close, accepting index symbols with or without ``$``."""
+    from scripts.client import load_candle_cache
+
+    canonical = ticker.lstrip("$")
+    for name in (ticker, canonical, f"${canonical}"):
+        df = load_candle_cache(name, timeframe)
+        if not df.empty and "close" in df.columns:
+            return float(df["close"].iloc[-1])
+    return None
+
+
+def _update_kronos_forecast_for_ticker(ticker: str) -> bool:
+    """Recompute one ticker's forecast through ``model.prediction``.
+
+    Used by the GEX-zone trigger: 5m bars, a 256-bar lookback, 4 predicted
+    bars, one sample, ``T=1.0`` and ``top_p=0.9``.  ``generate_prediction``
+    refreshes the parquet from Schwab before reading it.
+
+    Returns ``True`` when a forecast was produced and cached, ``False`` when
+    no usable forecast came back (so the caller can skip alerting).
+    """
+    import model.prediction as pred_mod
+
+    pred_df, _formatted, _expected, _drawdown, _volatility = pred_mod.generate_prediction(
+        ticker,
+        _KRONOS_ZONE_TIMEFRAME,
+        _KRONOS_ZONE_LOOKBACK,
+        _KRONOS_ZONE_PRED_LEN,
+        temperature=_KRONOS_ZONE_TEMPERATURE,
+        top_p=_KRONOS_ZONE_TOP_P,
+        sample_count=_KRONOS_ZONE_SAMPLE_COUNT,
+        verbose=False,
+        predictor=ensure_kronos_forecaster(),
+    )
+    if pred_df is None or len(pred_df) == 0 or "close" not in pred_df.columns:
+        logger.warning("[Kronos Zone] No forecast returned for %s", ticker)
+        return False
+
+    predicted_close = float(pred_df["close"].iloc[-1])
+    current_close = _last_candle_close(ticker, _KRONOS_ZONE_TIMEFRAME)
+    change_pct = (
+        (predicted_close - current_close) / current_close * 100.0
+        if current_close else 0.0
+    )
+    _store_kronos_forecasts({
+        ticker: {
+            "forecast_df": pred_df,
+            "forecast_summary": {
+                "change_pct": change_pct,
+                "current_close": current_close,
+                "predicted_close": predicted_close,
+                "timeframe": _KRONOS_ZONE_TIMEFRAME,
+                "lookback": _KRONOS_ZONE_LOOKBACK,
+                "pred_len": _KRONOS_ZONE_PRED_LEN,
+                "sample_count": _KRONOS_ZONE_SAMPLE_COUNT,
+                "temperature": _KRONOS_ZONE_TEMPERATURE,
+                "top_p": _KRONOS_ZONE_TOP_P,
+            },
+        }
+    })
+    logger.info(
+        "[Kronos Zone] ✓ %s forecast: %.2f -> %.2f (%+.2f%%)",
+        ticker, current_close or 0.0, predicted_close, change_pct,
+    )
+    return True
+
+
+def _maybe_update_kronos_on_zone() -> list[str]:
+    """Refresh Kronos for tickers whose spot sits in a stable GEX wall zone.
+
+    Returns the display symbols (``$``-less, uppercase) whose forecast was
+    actually refreshed in this call. The caller uses that list to send a
+    Telegram alert for exactly those tickers — no other alerts are generated.
+    """
     s = st.session_state
+    refreshed: list[str] = []
+    if not s.get("kronos_enabled", True):
+        return refreshed
     atm_svc = s.get("atm_option_service")
     if not atm_svc:
-        return
+        return refreshed
 
-    ticker_history = s.get("ticker_history", [])
-    if not ticker_history:
-        return
+    ticker_list = s.get("ticker_list", [])
+    if not ticker_list:
+        return refreshed
 
     # Track last update and zone entry state
     _zone_last_update = s.get("_kronos_zone_last_update", {})
     _zone_state = s.get("_kronos_zone_state", {})
     now = _time_mod.time()
-    min_interval = 60  # seconds
+    min_interval = _KRONOS_ZONE_MIN_INTERVAL
 
-    for t in ticker_history:
+    for t in ticker_list:
         t_upper = _normalize_display_symbol(t)
         snap = atm_svc.get_ticker_snapshot(t_upper)
         if not snap:
@@ -975,23 +910,39 @@ def _maybe_update_kronos_on_zone() -> None:
             last = _zone_last_update.get(t_upper, 0)
             need_refresh = zone_entry or (now - last >= min_interval)
             if need_refresh:
-                logger.info(f"[Kronos Zone] Spot in {'put' if in_put_zone else 'call'} zone for {t_upper} (spot={spot:.2f}). Refreshing Kronos forecast.")
+                logger.info(
+                    f"[Kronos Zone] Spot in {'put' if in_put_zone else 'call'} zone for "
+                    f"{t_upper} (spot={spot:.2f}, wall={wall_price}). Refreshing Kronos forecast "
+                    f"({_KRONOS_ZONE_TIMEFRAME}, lookback={_KRONOS_ZONE_LOOKBACK}, "
+                    f"pred_len={_KRONOS_ZONE_PRED_LEN}, sample_count={_KRONOS_ZONE_SAMPLE_COUNT}, "
+                    f"T={_KRONOS_ZONE_TEMPERATURE}, top_p={_KRONOS_ZONE_TOP_P})."
+                )
                 try:
-                    _update_kronos_forecast_for_ticker(t_upper)
+                    # Use the raw ticker so index caches ($SPX_5m) resolve.
+                    ok = _update_kronos_forecast_for_ticker(t)
                     _zone_last_update[t_upper] = now
-                    logger.info(f"[Kronos Zone] Kronos forecast refreshed for {t_upper} due to zone {'entry' if zone_entry else 'update'}.")
+                    if ok:
+                        refreshed.append(t_upper)
+                        logger.info(f"[Kronos Zone] Kronos forecast refreshed for {t_upper} due to zone {'entry' if zone_entry else 'update'}.")
                 except Exception as e:
                     logger.warning(f"[Kronos Zone] Failed to refresh Kronos forecast for {t_upper}: {e}", exc_info=True)
 
             # Update zone state
             _zone_state[t_upper] = {"in_zone": True, "side": side}
         else:
-            # Reset state when leaving zone
+            # Reset state when leaving the zone so the next entry triggers
+            # (and can alert) again even though no alert scan runs in between.
             if prev_in_zone:
                 _zone_state[t_upper] = {"in_zone": False, "side": None}
+                try:
+                    from scripts import telegram_alerts
+                    telegram_alerts.clear_alert_timestamps(t_upper)
+                except Exception:
+                    pass
 
     s["_kronos_zone_last_update"] = _zone_last_update
     s["_kronos_zone_state"] = _zone_state
+    return refreshed
 
 
 # ---------------------------------------------------------------------------
@@ -1278,13 +1229,11 @@ def render_atm_order_flow_grid():
 
     # Manual refresh button for the per-ticker Kronos forecast cache
     if st.button(
-        "🔄 Refresh All Kronos Forecasts",
+        "🔄 All Kronos Forecasts",
         help="Recompute Kronos forecasts for every tracked ticker",
         key="refresh_kronos_forecast_flow",
     ):
         try:
-            ensure_kronos_forecaster()
-
             if s.get("kronos_enabled", True):
                 _update_kronos_forecast()
                 st.success("✅ Kronos forecasts refreshed!")
@@ -1351,7 +1300,7 @@ def render_atm_order_flow_grid():
             st.error(f"❌ Failed to refresh forecast: {e}")
             logger.error(f"[Manual Refresh] Error: {e}", exc_info=True)
 
-    tickers = s.get("ticker_history", [])
+    tickers = s.get("ticker_list", [])
     rows = []
     if tickers:
         for t in tickers:
@@ -1592,18 +1541,22 @@ def render_flow_frag():
     maybe_refresh_walls()
     
     # Auto-refresh Kronos forecast when spot enters a stable GEX wall zone
-    _maybe_update_kronos_on_zone()
-    
-    # Generate and send Telegram alerts for qualifying BUY signals
-    _maybe_send_telegram_alerts()
+    zone_refreshed = _maybe_update_kronos_on_zone()
+
+    # Only alert for tickers whose Kronos forecast was just updated by the
+    # zone trigger — this is the sole Telegram alert path.
+    _maybe_send_telegram_alerts(zone_refreshed)
 
 
-def _maybe_send_telegram_alerts() -> None:
-    """Generate and send Telegram alerts if any qualify.
-    
-    Called by render_flow_frag() to check for BUY CALL/PUT conditions
-    and send alerts via Telegram if configured.
+def _maybe_send_telegram_alerts(tickers: list[str] | None = None) -> None:
+    """Send a Telegram alert for tickers just refreshed by the zone trigger.
+
+    Called by render_flow_frag() right after _maybe_update_kronos_on_zone(),
+    so an alert only goes out when a ticker's Kronos forecast was actually
+    updated and its spot is inside a stable put/call wall zone.
     """
+    if not tickers:
+        return
     # Check if Telegram is configured (import locally to avoid circular deps)
     try:
         from scripts import config
@@ -1613,7 +1566,7 @@ def _maybe_send_telegram_alerts() -> None:
         
         # Import telegram_alerts module
         from scripts import telegram_alerts
-        alerts = telegram_alerts.generate_telegram_alerts()
+        alerts = telegram_alerts.generate_telegram_alerts(tickers)
         if alerts:
             telegram_alerts.send_telegram_alerts(alerts)
     except ImportError:

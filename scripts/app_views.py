@@ -17,7 +17,7 @@ from scripts.calculations import aggregate_by_strike
 from scripts.analytics import _filter_strikes_near_atm
 from scripts.signals import _tte_from_dtes
 from scripts.option_streaming_service import (_normalize_display_symbol,
-                                              _save_ticker_history)
+                                              _save_ticker_list)
 from scripts.app_data import sync_index_poller, fetch_data
 
 
@@ -444,9 +444,9 @@ def render_sidebar():
 
         st.markdown("---")
 
-        ticker_history = st.session_state.get("ticker_history", [])
+        ticker_list = st.session_state.get("ticker_list", [])
         current = st.session_state.get("symbol", "")
-        options = list(ticker_history) if ticker_history else []
+        options = list(ticker_list) if ticker_list else []
         if current and current not in options:
             options.insert(0, current)
         options.append("Add Ticker...")
@@ -474,21 +474,21 @@ def render_sidebar():
                 # Ensure index symbols ($SPX, $RUT, etc.) are stored with $ prefix for parquet file matching
                 if symbol in INDEX_SYMBOLS and not symbol.startswith("$"):
                     symbol = f"${symbol}"
-                if symbol and symbol in ticker_history:
+                if symbol and symbol in ticker_list:
                     st.session_state[dup_key] = symbol
                     st.rerun()
         elif choice == "Remove Ticker...":
-            if ticker_history:
-                to_remove = st.selectbox("Select ticker to remove", ticker_history, label_visibility="collapsed")
+            if ticker_list:
+                to_remove = st.selectbox("Select ticker to remove", ticker_list, label_visibility="collapsed")
                 if st.button("Remove", width='stretch'):
                     # Normalize removal to handle both $-prefixed and non-prefixed index symbols
                     normalized_remove = to_remove.lstrip("$") if to_remove.lstrip("$") in INDEX_SYMBOLS else to_remove
-                    if normalized_remove in ticker_history:
-                        ticker_history.remove(normalized_remove)
-                    elif to_remove in ticker_history:
-                        ticker_history.remove(to_remove)
-                    st.session_state.ticker_history = ticker_history
-                    _save_ticker_history(ticker_history)
+                    if normalized_remove in ticker_list:
+                        ticker_list.remove(normalized_remove)
+                    elif to_remove in ticker_list:
+                        ticker_list.remove(to_remove)
+                    st.session_state.ticker_list = ticker_list
+                    _save_ticker_list(ticker_list)
                     sync_index_poller()
                     st.rerun()
             symbol = st.session_state.get("symbol", "")

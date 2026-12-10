@@ -1,6 +1,6 @@
 # Telegram Alerts — GammaEx
 
-The app pushes push-notification-style alerts to a Telegram chat for two strictly-defined GEX Wall BUY conditions. Configuration, generation, and sending are handled by `scripts/telegram_alerts.py`; the send hook is invoked from the Order Flow fragment every refresh.
+The app pushes push-notification-style alerts to a Telegram chat for two strictly-defined GEX Wall BUY conditions. Configuration, generation, and sending are handled by `scripts/telegram_alerts.py`; the send hook fires from the Order Flow fragment **only after the GEX-zone trigger has refreshed a ticker's Kronos forecast**.
 
 > Nothing is sent unless `[telegram]` is configured. Without it the feature is silently disabled — no errors, no logs.
 
@@ -64,7 +64,7 @@ print(telegram_alerts.send_telegram_alerts(['TEST | pipeline check']))
 
 ## Alert conditions
 
-Only two BUY signals are alerted. `generate_telegram_alerts()` evaluates them for every ticker in `ticker_history` (the current symbol is included even if not yet in history), using real-time spot and walls from the ATM option streaming service snapshots.
+Only two BUY signals are alerted. `generate_telegram_alerts(tickers)` evaluates them **only for the tickers whose Kronos forecast was just refreshed by the GEX-zone trigger** — i.e. spot is inside a stable Put-Wall or Call-Wall zone. There is no separate all-ticker alert scan.
 
 ### BUY CALL
 
@@ -95,7 +95,7 @@ A wall counts as STABLE only after surviving `_WALL_STABLE_REFRESHES = 2` consec
 ### Deduplication
 
 - One alert per ticker + signal type while the condition remains **active** — tracked in `_alert_state` session state (`{symbol: {"call": last_ts, "put": last_ts}}`).
-- Re-alert only after the condition becomes inactive and triggers again (`_is_alert_needed()` re-checks the live price/wall condition each refresh).
+- Leaving the wall zone clears both timestamps (`clear_alert_timestamps()`), so a later re-entry re-alerts even though the alert scan only runs on Kronos refreshes.
 - At most **5 alerts** per refresh cycle.
 
 ### Never sent
@@ -127,10 +127,14 @@ The VWAP used in the alert gates is a session-anchored 1-minute VWAP computed fr
 ## Message format
 
 ```
-<emoji> GEX: +123,456,789 | SYMBOL | 250.25 | BUY CALL 250.00 @ 45.25 | Exp: 2024-12-20
+<emoji> GEX: +123,456,789 | SYMBOL | 250.25 | BUY CALL 250.00 @ 45.25 | Kronos: $251.10 | Exp: 2024-12-20
 ```
 
 - One line per alert, joined with `\n`, maximum 5 lines.
+- The optional `| Kronos: $X.XX` field is the ticker's last cached predicted close
+  (`kronos_forecasts_cache`). It comes from the Order Flow **🔄 All Kronos
+  Forecasts** refresh or the GEX-zone auto-refresh, and is omitted until a
+  forecast exists.
 - Sent as HTML (`parse_mode: HTML`) so the header renders bold.
 - The GEX field leads the line with a direction emoji:
   - 🟢 — positive net GEX (BUY CALL condition)
@@ -143,13 +147,14 @@ The VWAP used in the alert gates is a session-anchored 1-minute VWAP computed fr
 
 ## Runtime integration
 
-`render_flow_frag()` (`scripts/flow.py`, runs every 2 s while the Order Flow tab is open) calls `_maybe_send_telegram_alerts()` at the end of each refresh:
+`render_flow_frag()` (`scripts/flow.py`, runs every 2 s while the Order Flow tab is open) refreshes Kronos forecasts for tickers in a stable wall zone, then alerts only for the tickers that were actually refreshed:
 
-1. Skip silently if `TELEGRAM_BOT_TOKEN` or `TELEGRAM_CHAT_ID` is empty.
-2. Call `generate_telegram_alerts()` → list of alert strings.
-3. If non-empty, `send_telegram_alerts()` POSTs to `https://api.telegram.org/bot<token>/sendMessage` (10 s timeout, `urllib`, no external dependency).
+1. `_maybe_update_kronos_on_zone()` returns the display symbols whose forecast it updated (zone entry, or the 60 s in-zone refresh — `kronos_enabled` must be on).
+2. `_maybe_send_telegram_alerts(tickers)` skips silently if that list is empty or `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` is empty.
+3. Call `generate_telegram_alerts(tickers)` → list of alert strings for just those tickers.
+4. If non-empty, `send_telegram_alerts()` POSTs to `https://api.telegram.org/bot<token>/sendMessage` (10 s timeout, `urllib`, no external dependency).
 
-Alerts only generate while the app is running with a logged-in client and the Order Flow fragment is refreshing — they are not triggered by a scheduler or background worker.
+Because alerts are tied to the Kronos refresh, disabling `kronos_enabled` also disables Telegram alerts. Alerts only generate while the app is running with a logged-in client and the Order Flow fragment is refreshing — they are not triggered by a scheduler or background worker.
 
 ---
 
@@ -179,7 +184,7 @@ print(bool(config.TELEGRAM_BOT_TOKEN), bool(config.TELEGRAM_CHAT_ID))
 | File | Role |
 |---|---|
 | `scripts/telegram_alerts.py` | Condition evaluation, VWAP gate, dedup state, Telegram send |
-| `scripts/flow.py` | `_maybe_send_telegram_alerts()` hook in `render_flow_frag()` |
+| `scripts/flow.py` | `_maybe_update_kronos_on_zone()` → `_maybe_send_telegram_alerts(tickers)` hook in `render_flow_frag()` |
 | `scripts/config.py` | Loads `[telegram]` bot_token/chat_id + env overrides |
 | `.streamlit/config.toml` | User configuration (`[telegram]` section) |
 | `.streamlit/config.toml.example` | Documented template for the section |

@@ -21,6 +21,11 @@ the whole app — equity `StreamingService` and the ATM option
 - **Timeframe** (`st.selectbox`): `1m, 2m, 5m, 15m, 30m, 1h, 4h, 1d, 1w, 1M`.
 - **Indicators** (`st.multiselect`, default `Andean Squeeze`, `Exponential Envelopes`, `VWAP`): `SMA 20`, `SMA 50`, `EMA 20`, `EMA 50`, `EMA 200`, `Volume Profile`, `VWAP`, `Half Trend`, `Volume`, `Andean Squeeze`, `Exponential Envelopes`.
 
+The Kronos sampling controls (lookback, prediction length, temperature,
+top-p) and the **🔄 Kronos Forecast** button/results live on the separate
+**Kronos** tab (`scripts/app_kronos.py`), not in this tab. The selected
+Timeframe here is still what the Kronos tab forecasts against.
+
 ### Indicator Descriptions
 
 | Indicator | Description |
@@ -84,10 +89,14 @@ load_candle_cache (parquet)                    ▼
 ### Historical candles
 
 - Loaded from an on-disk parquet cache via `load_candle_cache(symbol,
-  timeframe)`; refreshed through `refresh_candles` only when stale (intraday:
-  when the last cached bar is older than ~2 timeframe buckets, floored at 60s;
-  daily/weekly/monthly: older than 10 minutes). This keeps the 1-second chart
-  fragment from hammering the REST API.
+  timeframe)`; refreshed through `refresh_candles` (`scripts/app_data.py`) only
+  when stale (intraday: when the last cached bar is older than ~2 timeframe
+  buckets, floored at 60s; daily/weekly/monthly: older than 10 minutes). This
+  keeps the 1-second chart fragment from hammering the REST API.
+- Writes go through `save_candle_cache`: merge by `datetime`, dedupe keeping
+  the newest row, then atomically swap a temp file into place so readers never
+  see a half-written parquet. When the API returns no new bars, the rewrite is
+  skipped entirely.
 - Chart uses the last 500 bars (`tail(500)`), de-duplicated by `datetime`.
 - If the chosen timeframe has no cache, it falls back to the `1d` cache so the
   chart still renders.
@@ -114,7 +123,7 @@ load_candle_cache (parquet)                    ▼
 
 ### Spot / ATM option service
 
-- Every ~2s (on each `run_every=2` fragment tick), `render_candlesticks_frag` refreshes spots for all `ticker_history`
+- Every ~2s (on each `run_every=2` fragment tick), `render_candlesticks_frag` refreshes spots for all `ticker_list`
   tickers via `fetch_quotes` and pushes them to `atm_svc.update_ticker_spot`,
   which keeps the ATM option subscription aligned to the live underlying.
 - The same `StreamClient` connection is shared between the equity stream and
@@ -128,7 +137,8 @@ load_candle_cache (parquet)                    ▼
 | `chart_component.py` | `render_chart` — Lightweight Charts HTML/JS component + indicators. |
 | `streaming_service.py` | `StreamingService` — equity WebSocket, 1s OHLCV aggregation, buy/sell split. |
 | `option_streaming_service.py` | `AtmOptionVolumeService` — ATM option flow (shares the StreamClient). |
-| `client.py` | `fetch_candles_smart`, `load_candle_cache`, `refresh_candles`, `TIMEFRAMES`, `fetch_quotes`. |
+| `app_data.py` | `refresh_candles` — per-chart staleness gate around `fetch_candles_smart`. |
+| `client.py` | `fetch_candles_smart`, `load_candle_cache`, `save_candle_cache` (atomic temp-file replace, skips identical rewrites), `TIMEFRAMES`, `fetch_quotes`. |
 
 ## Indicators
 

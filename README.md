@@ -6,7 +6,7 @@ Built with Streamlit, Plotly, NumPy, and the Schwab API.
 
 ## Features
 
-- **Kronos Price Prediction** — AI-powered price movement forecasts using Kronos-base model with ATR-normalized volatility metrics
+- **Kronos Price Prediction** — AI-powered price movement forecasts using the Kronos-base model with configurable lookback, prediction length, temperature and top-p sampling
 - **Real-time Option Chain Data** — Fetches live options data via the Schwab API. For index symbols (`$SPX`, `$RUT`, `$NDX`), the ETF proxy chain (`SPY`, `IWM`, `QQQ`) is automatically fetched as a fallback: when the index chain returns zero gamma or open interest (common with Schwab's index data), delta-matched values from the ETF chain backfill the missing fields so GEX calculations remain meaningful. Per-ticker expirations are managed independently, so non-primary tickers subscribe to the correct option contracts.
 - **Candlestick Charts** — Interactive OHLCV charts with SMA/EMA overlays, Trend, Volume (buy/sell pressure with streaming delta), Volume Profile (VPVR — client-side per-bar volume binned at each visible price level with buy/sell split, POC highlighted, recomputes on every pan/zoom), VWAP (session-reset line, anchored at each 09:30 ET boundary), Andean Oscillator, Exponential Envelopes, Andean Squeeze, and EMA 50 indicators. Live ticks from the equity WebSocket are merged into the current bar every second (see `CANDLESTICS.md`). The **Order Flow** tab shows the real-time ATM option flow with per-ticker expirations, delta-weighted Net Flow, L2 Liquidity Flow, Absorption, and Pin Score metrics. Pin Score is calculated via `get_ticker_pin_score()` in `option_streaming_service.py` as simpler absorption metric (volume per $1 net displacement, ignoring path complexity).
 - **Candlestick Chart Interactions** — TradingView-style dual-axis pan and zoom:
@@ -27,8 +27,8 @@ Built with Streamlit, Plotly, NumPy, and the Schwab API.
    - IV by Strike (bar chart, toggle IV / IV Richness (pp) — IV with SSVI fitted smile overlay and Spot/ATM marker; IV Richness (pp) colored by ±5pp buckets with a Cheap → Expensive legend)
    - Heatmaps + Vol Surface (strike × expiration grid, toggle OI/Volume/VRP, expandable via slider, x-axis locked)
    - Strategy Signals (automated trade recommendations from the option chain)
-- **Kronos Price Prediction** — Kronos sampling with 20-hour historical lookback (240 bars of 5-minute data) using Kronos-base model
-- **Volatility-Aware Confidence** — Forecast confidence is derived from the dispersion of the mean forecast's bar returns; higher projected volatility lowers confidence
+- **Kronos Price Prediction** — Kronos sampling on 5-minute bars (configurable lookback, default 400 bars) using the Kronos-base model; the forecast table also reports expected return, maximum drawdown and volatility
+- **GEX-Zone Forecast Refresh** — When spot trades into a stable call/put wall range, that ticker's forecast is recomputed automatically (5m, `lookback=256`, `pred_len=4`, `sample_count=1`, `T=1.0`, `top_p=0.9`)
 - **Analytics Panel:**
    - Call Wall (highest call GEX above spot), Put Wall (highest put GEX below spot)
   - Gamma Flip (cumulative net GEX zero-crossing with 1% threshold), Max Pain
@@ -36,7 +36,7 @@ Built with Streamlit, Plotly, NumPy, and the Schwab API.
   - Dealer Position (Long/Short Gamma)
    - IV Skew (25-delta, both market and SSVI-smoothed), Expected Move, Next Earnings Date, VEX Magnet, VEX Repellent
    - IV Rank — Where the latest daily return sits in the trailing 52-week range of daily returns. >70 = high vol regime (sell premium), <30 = low vol regime (buy premium)
-     - **Order Flow** — Real-time ATM option flow for every tracked ticker, shown in the **Order Flow** tab. Subscribes to the TWO nearest expirations' ATM call and put contracts for every ticker in `ticker_history.json` via LEVELONE_OPTIONS streaming (with L2 options book support) — 4 contracts per ticker, so the rolling flow metrics span both closest expiries for a smoother trend. Index symbols (`$SPX`/`$RUT`/`$NDX`) stream their ETF proxy's options (`SPY`/`IWM`/`QQQ`) at the proxy's ATM strike, so Book Imbalance works for indices too. Each ticker uses its own per-ticker expiration (fetched lazily), so non-primary tickers subscribe to the correct option contracts. The grid shows per-ticker **Spot** (live equity stream or REST pre-fetch; index spots fetched separately via REST, stored as normalized uppercase display symbol), **Trend** (`up`/`down`/`UP`/`DOWN`/`bullish`/`bearish`/`flat` — from L2 book-imbalance momentum over 60 s), **Call Price** / **Put Price** (REST option marks at the put-wall / call-wall strikes, refreshed every ~2 s — index symbols quote their own index-option root), **Support** (Put Wall: strike below spot with highest put GEX) and **Resistance** (Call Wall: strike above spot with highest call GEX), **Book Imbalance** (L2 pressure, `[-1, 1]`), **Flow Speed** (first difference of book-imbalance over 60 s), **Flow Acceleration** (second difference, split at time midpoint), **Absorption** (ATM option volume per $1 of spot **path** — heavy absorption = price pinned, thin flow = price drifting; the denominator is the sum of |Δ| per sample so a whipsawing tape is not mistaken for a pin), **Liquidity Flow** (net change in L2 resting depth over 60 s, from robust band medians of the window edges — positive = book refilling, negative = liquidity draining / break risk; side splits `bid_liquidity_flow`/`ask_liquidity_flow` distinguish a one-sided drain from a rotation), **Net Flow** — Rolling 60 s delta-weighted net: trailing-window change in the per-ticker delta-weighted net option volume. Older flow ages out after a minute — no session carry-over. **Pin Score** — Absorption-based score indicating how likely spot is to be pinned at the current level (0–1 scale). High pin score (≥0.7) suggests strong absorption and potential price stickiness. **Buy/Sell** (session-cumulative executed flow split by aggressor side). Ticker flow tracking uses normalized display symbols (uppercase, no "$") as keys in `_ticker_flows` so lookups stay consistent. Spot cell background turns green/red on support/resistance wall breaks or reversals. Spot price updates always apply regardless of service running state. Streaming starts when you Refresh a ticker on the main page.
+     - **Order Flow** — Real-time ATM option flow for every tracked ticker, shown in the **Order Flow** tab. Subscribes to the TWO nearest expirations' ATM call and put contracts for every ticker in `ticker_list.json` via LEVELONE_OPTIONS streaming (with L2 options book support) — 4 contracts per ticker, so the rolling flow metrics span both closest expiries for a smoother trend. Index symbols (`$SPX`/`$RUT`/`$NDX`) stream their ETF proxy's options (`SPY`/`IWM`/`QQQ`) at the proxy's ATM strike, so Book Imbalance works for indices too. Each ticker uses its own per-ticker expiration (fetched lazily), so non-primary tickers subscribe to the correct option contracts. The grid shows per-ticker **Spot** (live equity stream or REST pre-fetch; index spots fetched separately via REST, stored as normalized uppercase display symbol), **Trend** (`up`/`down`/`UP`/`DOWN`/`bullish`/`bearish`/`flat` — from L2 book-imbalance momentum over 60 s), **Call Price** / **Put Price** (REST option marks at the put-wall / call-wall strikes, refreshed every ~2 s — index symbols quote their own index-option root), **Support** (Put Wall: strike below spot with highest put GEX) and **Resistance** (Call Wall: strike above spot with highest call GEX), **Book Imbalance** (L2 pressure, `[-1, 1]`), **Flow Speed** (first difference of book-imbalance over 60 s), **Flow Acceleration** (second difference, split at time midpoint), **Absorption** (ATM option volume per $1 of spot **path** — heavy absorption = price pinned, thin flow = price drifting; the denominator is the sum of |Δ| per sample so a whipsawing tape is not mistaken for a pin), **Liquidity Flow** (net change in L2 resting depth over 60 s, from robust band medians of the window edges — positive = book refilling, negative = liquidity draining / break risk; side splits `bid_liquidity_flow`/`ask_liquidity_flow` distinguish a one-sided drain from a rotation), **Net Flow** — Rolling 60 s delta-weighted net: trailing-window change in the per-ticker delta-weighted net option volume. Older flow ages out after a minute — no session carry-over. **Pin Score** — Absorption-based score indicating how likely spot is to be pinned at the current level (0–1 scale). High pin score (≥0.7) suggests strong absorption and potential price stickiness. **Buy/Sell** (session-cumulative executed flow split by aggressor side). Ticker flow tracking uses normalized display symbols (uppercase, no "$") as keys in `_ticker_flows` so lookups stay consistent. Spot cell background turns green/red on support/resistance wall breaks or reversals. Spot price updates always apply regardless of service running state. Streaming starts when you Refresh a ticker on the main page.
 - **Strategy Signals:**
   - Per-option scoring (VRP + Dealer Gamma + Wall Proximity + IV Rank + IV Richness)
   - Market Bias (Bullish/Bearish/Neutral from gamma flip, net GEX, IV skew, wall distance, IV Rank)
@@ -45,7 +45,7 @@ Built with Streamlit, Plotly, NumPy, and the Schwab API.
   - Iron Condor uses ATM range boundaries for short legs with protection legs from full data
   - Sell Premium includes Calendar Spread, Butterfly, Broken Wing Butterfly, Jade Lizard
   - Buy Premium includes Calendar Spread, Long LEAPS
-  - **Multi-ticker scan** — Tick the "Scan all tickers in ticker_history.json" box to run the same signal pipeline (Buy/Sell Premium with the selected strategy) across every ticker listed in `./ticker_history.json`; results are shown grouped per ticker.
+  - **Multi-ticker scan** — Tick the "Scan all tickers in ticker_list.json" box to run the same signal pipeline (Buy/Sell Premium with the selected strategy) across every ticker listed in `./ticker_list.json`; results are shown grouped per ticker.
     - **Per-strategy filters** (applied before scoring):
       - **Buy Premium:** delta 0.35–0.55, VRP < −5, IV Richness < −3pp, DTE 1–45
         - **Long Calls:** gate `iv_skew > 0` & selected-expiration VRP `< −5`; strike CALL `> spot`, lowest SSVI richness (pp) `< −3`
@@ -249,19 +249,19 @@ journalctl --user -u gex-app.service -f
    - **Drag the price-scale labels** (right edge) to zoom the Y-axis, or the **time-scale labels** (bottom) to zoom the X-axis.
    - **Scroll the mouse wheel** to zoom the X-axis (bar spacing).
    - The Y zoom persists across the live 1-second streaming updates — drag it to where you want and the chart stays there.
-  8. **Order Flow** — open the **Order Flow** tab to see the real-time ATM order-flow grid for every ticker in `ticker_history.json`. Columns: **Ticker**, **Spot** (live equity stream or REST pre-fetch), **ATM Strike**, **Expiration**, **Support** (Put Wall: strike below spot with highest put GEX), **Resistance** (Call Wall: strike above spot with highest call GEX), **Call Price** / **Put Price** (REST marks at wall strikes, ~2 s refresh; index symbols quote their own index-option root), **Trend** (`up`/`down`/`UP`/`DOWN`/`bullish`/`bearish`/`flat` — from L2 book-imbalance momentum over 60 s), **Book Imbalance** (L2 pressure, `[-1, 1]`), **Flow Speed** (first difference of book imbalance over 60 s), **Flow Acceleration** (second difference, split at time midpoint), **Absorption** (ATM vol per $1 spot path — heavy = price pinned), **Liquidity Flow** (net L2 depth change over 60 s, robust band-median diff), **Net Flow** — Rolling 60 s delta-weighted net: trailing-window change in the per-ticker delta-weighted net option volume. Older flow ages out after a minute — no session carry-over. **Pin Score** — Absorption-based score indicating how likely spot is to be pinned at the current level (0–1 scale). High pin score (≥0.7) suggests strong absorption and potential price stickiness. **Buy/Sell** (session-cumulative executed flow split by aggressor side). Spot cell background turns green/red on wall breaks or reversals. Index symbols (`$SPX`/`$RUT`/`$NDX`) stream via their ETF proxy at proxy strikes. Ticker flows use normalized display symbols (uppercase, no "$") as keys so lookups stay consistent. Streaming starts when you Refresh a ticker on the main page.
-  9. **Kronos Settings** — In the sidebar, you'll find a **Kronos Forecast** section with an **Enable Kronos Forecast** checkbox (default: enabled). When enabled, the app automatically generates 5-minute Kronos price forecasts using the Kronos-base model. After-hours manual refresh works with this setting. If disabled, forecast updates are skipped.
-  10. **Kronos Price Prediction** — run the example predictor against a cached 5-minute parquet:
+  8. **Order Flow** — open the **Order Flow** tab to see the real-time ATM order-flow grid for every ticker in `ticker_list.json`. Columns: **Ticker**, **Spot** (live equity stream or REST pre-fetch), **ATM Strike**, **Expiration**, **Support** (Put Wall: strike below spot with highest put GEX), **Resistance** (Call Wall: strike above spot with highest call GEX), **Call Price** / **Put Price** (REST marks at wall strikes, ~2 s refresh; index symbols quote their own index-option root), **Trend** (`up`/`down`/`UP`/`DOWN`/`bullish`/`bearish`/`flat` — from L2 book-imbalance momentum over 60 s), **Book Imbalance** (L2 pressure, `[-1, 1]`), **Flow Speed** (first difference of book imbalance over 60 s), **Flow Acceleration** (second difference, split at time midpoint), **Absorption** (ATM vol per $1 spot path — heavy = price pinned), **Liquidity Flow** (net L2 depth change over 60 s, robust band-median diff), **Net Flow** — Rolling 60 s delta-weighted net: trailing-window change in the per-ticker delta-weighted net option volume. Older flow ages out after a minute — no session carry-over. **Pin Score** — Absorption-based score indicating how likely spot is to be pinned at the current level (0–1 scale). High pin score (≥0.7) suggests strong absorption and potential price stickiness. **Buy/Sell** (session-cumulative executed flow split by aggressor side). Spot cell background turns green/red on wall breaks or reversals. Index symbols (`$SPX`/`$RUT`/`$NDX`) stream via their ETF proxy at proxy strikes. Ticker flows use normalized display symbols (uppercase, no "$") as keys so lookups stay consistent. Streaming starts when you Refresh a ticker on the main page.
+  9. **Kronos Settings** — The **Kronos** tab (`scripts/app_kronos.py`) has per-ticker **Lookback** (128–512, default 400), **Prediction Length** (12–120, default 120), **Temperature** (default 1.0) and **top_p** (default 0.9) sliders plus a **🔄 Kronos Forecast** button. The button forecasts the selected ticker against the timeframe chosen on the Candlesticks tab. The Order Flow tab's **🔄 All Kronos Forecasts** button instead refreshes every ticker in `ticker_list.json` through `model/prediction_batch.py` (5m, `lookback=256`, `pred_len=4`, `sample_count=1`, `T=1.0`, `top_p=0.9`). When spot enters a stable call/put wall zone, only that ticker is refreshed automatically through `model/prediction.py` with the same batch settings (at most once per 60 s). The `kronos_enabled` session flag (default enabled) gates the Order Flow refresh button and the zone trigger.
+  10. **Kronos Price Prediction** — run the single-ticker predictor against a cached 5-minute parquet:
       ```bash
       python model/prediction.py SPY
       ```
       - Model: Kronos-base (Kronos tokenizer + autoregressive transformer)
-      - Input: `candles/{TICKER}_5m.parquet` from the app's candle cache
-      - Historical Lookback: 240 bars (20 hours of 5-minute data)
-      - Prediction Length: 6 bars (30 minutes forecast)
-      - Kronos sampling: multiple samples with temperature sampling for uncertainty quantification
-      - App integration: auto-refreshes every 5 minutes during market hours, or force an update with **🔄 Refresh Kronos Forecast** in the Order Flow tab
-      - Output: a mean OHLCV forecast plus a confidence score and `change_pct`
+      - Input: `candles/{TICKER}_5m.parquet` from the app's candle cache (refreshed from Schwab immediately before reading; index symbols resolve either `$SPX_5m` or `SPX_5m`, preferring the newest file)
+      - Historical Lookback: 400 bars default (about 33 hours of 5-minute data); the CLI also accepts `ticker timeframe lookback pred_len`
+      - Prediction Length: 120 bars default
+      - Kronos sampling: `T=1.0`, `top_p=0.9`, `sample_count=1` by default (`sample_count` is configurable in the API)
+      - Batch: `python model/prediction_batch.py` forecasts every ticker in `ticker_list.json` (5m, `lookback=256`, `pred_len=4`, `sample_count=1`) and shares one future timestamp axis across tickers
+      - Output: the forecast OHLCV table, current price, predicted price, expected return, maximum drawdown and volatility
 
 ## Architecture
 
@@ -269,7 +269,8 @@ journalctl --user -u gex-app.service -f
 gex_app/
 ├── app.py                              # Main Streamlit application
 ├── scripts/                            # Application modules (imported by app.py as scripts.*)
-│   ├── flow.py                         # Shared ATM Order Flow rendering (grid, market status indicator, wall refresh scheduling, session defaults, market-hours check)
+│   ├── flow.py                         # Shared ATM Order Flow rendering (grid, market status indicator, wall refresh scheduling, Kronos cache/zone trigger, session defaults, market-hours check)
+│   ├── app_kronos.py                  # Kronos tab: per-ticker sliders, single-ticker forecast, results table
 │   ├── analytics.py                    # Analytical calculations (walls, flip, skew, etc.)
 │   ├── calculations.py                 # GEX/VEX/CEX calculation engine, data aggregation, delta-based ETF fallback for index symbols
 │   ├── charts.py                       # Plotly chart generators (GEX, VEX, CEX, volatility, heatmaps)
@@ -390,57 +391,70 @@ Where:
 
 ## Kronos Price Prediction
 
-The Kronos Price Prediction system provides AI-powered price movement forecasts using the Kronos-base model with volatility-adjusted metrics:
+Kronos forecasts run on cached OHLCV bars with the Kronos-base model. The
+parquet is refreshed from Schwab immediately before it is read, so forecasts do
+not use a stale cache.
 
 ### Features
 
-- **Kronos Sampling** — Generates multiple price trajectory samples to quantify prediction uncertainty
-- **ATR Normalization** — Adjusts predictions by Average True Range (ATR) for volatility-adjusted analysis
-- **Configurable Timeframes** — 5-minute bar predictions with 20-hour historical lookback (240 bars) and 30-minute forecasts (6 bars)
-- **Quantum-Inspired Model** — Uses Kronos-base (quantum-inspired time-series forecasting) on CUDA:0
-- **Real-time Integration** — Can run continuously on every completed bar
+- **Kronos Sampling** — `predict` averages `sample_count` trajectories; `T` and `top_p` control exploration
+- **Configurable horizon** — the Kronos tab forecasts the timeframe selected on the Candlesticks tab; batch and GEX-zone forecasts use 5-minute bars
+- **Batch forecasting** — `model/prediction_batch.py` forecasts every ticker in `ticker_list.json` in one `predict_batch` call, anchored to a shared future timestamp axis
+- **GEX-zone refresh** — the Order Flow tab re-forecasts a ticker when spot enters a stable put/call wall range
+- **Model** — Kronos-base (Kronos tokenizer + autoregressive transformer) on `cuda:0` when available, otherwise CPU
 
-### Model Parameters
+### Default parameters
 
 ```python
-model = "kronos-base"
-device = "cuda:0"
-timeframe = "5min"
-lookback_bars = 240  # 20 hours
-forecast_bars = 6     # 30 minutes
+# model/prediction.py (single ticker; Kronos tab sliders override)
+timeframe    = "5m"
+lookback     = 400    # bars; 128–512 on the Kronos tab
+pred_len     = 120    # bars; 12–120 on the Kronos tab
+temperature  = 1.0
+top_p        = 0.9
+sample_count = 1
+
+# model/prediction_batch.py and the GEX-zone trigger
+timeframe    = "5m"
+lookback     = 256
+pred_len     = 4
+sample_count = 1
+temperature  = 1.0
+top_p        = 0.9
 ```
 
 ### Prediction Output
 
 Each prediction includes:
-- **Current Price** — Latest closing price from historical data
-- **Predicted Price** — Mean of Kronos forecast samples
-- **Confidence** — Probability score from model uncertainty estimation
-- **ATR(14)** — Average True Range for volatility normalization
-- **Normalized Move** — `NormalizedMove = (P_forecast - P_current) / ATR(14)` (ATR-adjusted price movement)
-- **Price Range** — Min/max values across Kronos samples
-- **Prediction Timestamp** — Time of forecast generation
+- **Forecast OHLCV table** — one row per predicted bar, timestamped in US/Eastern
+- **Current Price** — last historical close
+- **Predicted Price** — last forecast close
+- **Expected Return** — `(predicted − current) / current × 100`
+- **Maximum Drawdown** — `(max forecast high − min forecast low) / max forecast high × 100`
+- **Volatility** — standard deviation of percentage changes across forecast closes
 
 ### Usage
 
-Run predictions on parquet OHLCV data:
-
 ```bash
-python model/prediction.py SPY
+python model/prediction.py SPY                # 5m, lookback 400, pred_len 120
+python model/prediction.py SPY 5m 256 4       # ticker timeframe lookback pred_len
+python model/prediction_batch.py              # every ticker in ticker_list.json
 ```
 
 ### Files
 
-- `model/prediction.py` — Example predictor script using `model/prediction_batch.py` as a template
-- `prediction_results.json` — Output file containing prediction results with confidence and change_pct
+- `model/prediction.py` — single-ticker `generate_prediction` (refreshes the parquet first)
+- `model/prediction_batch.py` — `run_batch` / `forecast_batch`, used by the Order Flow refresh button and `_update_kronos_forecast()`
+- `scripts/app_kronos.py` — Kronos tab controls and results
+- `scripts/flow.py` — forecast cache, Order Flow column, GEX-zone trigger
 
 ### Key Metrics
 
-- **ATR(14)** — Normalized price movements are expressed in units of ATR for volatility comparison
-- **Normalized Move > 1** — Indicates forecasted move exceeds typical volatility range
-- **Confidence > 0.5** — Higher confidence suggests more reliable predictions
-- **Kronos Sample Count** — Number of trajectory samples (default: 5) for uncertainty quantification
-- **Temperature & Top-P** — Sampling parameters controlling exploration vs. deterministic behavior
+- **Expected Return > 0** — bullish forecast; `< 0` bearish
+- **Maximum Drawdown** — largest forecast high-to-low range as a percentage of the max high
+- **Volatility** — dispersion of forecast bar returns
+- **Kronos Sample Count** — trajectories averaged per forecast (default 1)
+- **Temperature & Top-P** — sampling parameters controlling exploration vs. deterministic behavior
 - **Gamma Flip** — Strike where cumulative net GEX crosses zero gamma level. Requires cumulative magnitude > 1% of total absolute GEX before registering a cross, filtering out noise from small near-zero fluctuations. 
     Above this line: Dealer flows stabilize the market (lower volatility).
     Below this line: Dealer flows destabilize the market (amplifying volatility).

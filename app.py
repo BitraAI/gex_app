@@ -9,7 +9,7 @@ os.environ['TORCH_CUDA_ALLOC_CONF'] = 'expandable_segments:True'
 import pandas as pd
 import streamlit as st
 from scripts import landing, persistent_session
-from scripts.option_streaming_service import _load_ticker_history
+from scripts.option_streaming_service import _load_ticker_list
 from scripts.flow import render_flow_frag
 from scripts.charts import _get_style, _get_css
 from scripts.config import validate_config
@@ -17,6 +17,7 @@ from scripts.config import validate_config
 # good way to keep app.py load-and-parse work on the hot path small).
 from scripts.app_views import render_sidebar, render_metrics_frag, render_market_structure, render_positioning, render_volatility, render_heatmaps
 from scripts.app_candlesticks import render_candlesticks_frag
+from scripts.app_kronos import render_kronos_frag
 from scripts.app_tables import render_options_data
 from scripts.app_signals import render_trade_signals
 from scripts.app_extras import render_unusual_trades, render_news_frag
@@ -92,7 +93,7 @@ _SESSION_DEFAULTS = {
     "by_exp_all": [],
     "by_exp_all_version": 0,
     "underlying_20d_rv": 0.0,
-    "ticker_history": [],
+    "ticker_list": [],
     "streaming_service": None,
     "atm_option_service": None,
     "candle_dataframes": {},
@@ -122,8 +123,8 @@ for k, v in _SESSION_DEFAULTS.items():
     if k not in st.session_state:
         st.session_state[k] = v
 
-if not st.session_state.ticker_history:
-    st.session_state.ticker_history = _load_ticker_history()
+if not st.session_state.ticker_list:
+    st.session_state.ticker_list = _load_ticker_list()
 
 st.markdown(_get_css(), unsafe_allow_html=True)
 
@@ -216,9 +217,9 @@ if not st.session_state.get("gex_user"):
 persistent_session.flush()
 def render_tabs_frag():
     # Create the tabs with updated order
-    tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8, tab9, tab10 = st.tabs([
+    tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8, tab9, tab10, tab11 = st.tabs([
         "Market Structure", "Positioning", "Volatility", "Heatmaps",
-        "Options Data", "Candlesticks", "Order Flow", "Trade Signals", "Unusual Trades",
+        "Options Data", "Candlesticks", "Kronos", "Order Flow", "Trade Signals", "Unusual Trades",
         "Live News"
     ])
     
@@ -242,15 +243,18 @@ def render_tabs_frag():
         render_candlesticks_frag()
     
     with tab7:
-        render_flow_frag()
+        render_kronos_frag()
     
     with tab8:
-        render_trade_signals()
+        render_flow_frag()
     
     with tab9:
-        render_unusual_trades()
+        render_trade_signals()
     
     with tab10:
+        render_unusual_trades()
+    
+    with tab11:
         render_news_frag()
 
 

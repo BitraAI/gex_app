@@ -4,11 +4,18 @@
 
 ### Removed
 - **Upside Probability** and **Volatility Amplification** metrics/columns: removed from the Order Flow grid, the candlestick header, `KronosPredictor.get_forecast_summary()`, and the documentation.
+- **Background candle refresher** (`scripts/candle_refresh_service.py`): removed; parquet caches now refresh on read in `model/prediction.py` / `model/prediction_batch.py` and on demand in the Candlesticks tab.
+- **`kronos_params` session default** and the stale `_KRONOS_UPDATE_INTERVAL` 5-minute auto-refresh: forecasts now run on demand (Order Flow button) or on the GEX-zone trigger.
 
 ### Added
 - **Exponential Envelopes indicator** with dynamic color coding based on trend direction - up line (cyan if rising, pink if falling), down line (green if rising, red if falling)
 - **Andean Squeeze indicator** - momentum indicator combining Andean Oscillator with Squeeze detection
 - Documentation for Exponential Envelopes and Andean Squeeze indicators in CANDLESTICS.md
+- **Kronos batch forecasting** (`model/prediction_batch.py`): `run_batch()` refreshes every tracked ticker's 5m parquet and returns `kronos_forecasts_cache` entries; the Order Flow **🔄 All Kronos Forecasts** button delegates to it.
+- **GEX-zone auto forecast**: when spot enters a stable call/put wall range, only that ticker is re-forecast through `model.prediction.generate_prediction()` with 5m, `lookback=256`, `pred_len=4`, `sample_count=1`, `T=1.0`, `top_p=0.9` (throttled to once per 60 s).
+- **Zone-triggered Telegram alerts**: alerts now fire only for tickers whose Kronos forecast was just refreshed by the GEX-zone trigger (`_maybe_update_kronos_on_zone()` returns them; `_maybe_send_telegram_alerts(tickers)` sends them). The previous every-refresh, all-ticker alert scan is removed.
+- **Refresh-before-read candles**: `prediction.py` / `prediction_batch.py` call `fetch_candles_smart` immediately before reading `candles/*.parquet`; `$`/non-`$` aliases resolve to the newest file.
+- **`sample_count` parameter** on `generate_prediction()` and `forecast_dataframe()`.
 
 ### Changed
 - **Liquidity Flow** threshold now dynamic: `max(25, 3% of avg book depth)` instead of static 25 contracts
@@ -22,6 +29,9 @@
 - **Exponential Envelopes formula** - updated lines 1574-1575 in `charts.py` to use `up = up1 - bear` and `dn = dn1 + bull` (element-wise list operations)
 - **Exponential Envelopes indicator colors** in `chart_component.py` - changed to cyan/pink for up line and green/red for down line based on trend direction
 - **Indicator options** in `app_candlesticks.py` - added "Andean Squeeze" and "Exponential Envelopes" to the indicator multiselect dropdown
+- **Kronos defaults**: per-ticker Kronos tab lookback 400 bars / prediction length 120 bars; batch and GEX-zone paths use 5m, 256-bar lookback, 4 bars, 1 sample.
+- **Candle cache writes**: `save_candle_cache` now writes to a temp file and atomically replaces the parquet (preserving permissions); `_merge_and_save` skips the rewrite when the merged frame is unchanged.
+- **Timeframes**: removed `233t`; the MCP `get_candles` tool now accepts `1M`.
 
 ### Changed
 - **Liquidity Flow** threshold now dynamic: `max(25, 3% of avg book depth)` instead of static 25 contracts

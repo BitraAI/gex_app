@@ -18,7 +18,6 @@ from scripts.chart_component import render_chart, render_chart_host
 from scripts.flow import (
     _ticker_analytics_cache,
     ensure_atm_streaming,
-    ensure_kronos_forecaster,
     maybe_refresh_ticker_walls,
 )
 from scripts.option_streaming_service import _normalize_display_symbol
@@ -109,95 +108,6 @@ def render_candlesticks_frag():
                 key=f"candle_indicators_{symbol}",
             )
 
-        # Kronos Lookback, Prediction Length, and Refresh Forecast button on one line
-        col1, col2, col3 = st.columns([1, 1, 1])
-        with col1:
-            # Kronos Lookback slider
-            lookback = st.slider(
-                "Kronos Lookback",
-                min_value=128,
-                max_value=500,
-                value=240,
-                step=4,
-                key=f"kronos_lookback_{symbol}",
-                help="Number of historical periods to use for Kronos predictions"
-            )
-
-        with col2:
-            # Kronos Prediction Length slider
-            pred_len = st.slider(
-                "Prediction Length",
-                min_value=12,
-                max_value=120,
-                value=12,
-                step=12,
-                key=f"kronos_predlen_{symbol}",
-                help="Number of predictions to generate"
-            )
-
-        with col3:
-            # Manual refresh button for Kronos forecast
-            if st.button(
-                "🔄 Refresh Kronos Forecast",
-                help="Manually refresh Kronos forecast",
-                key=f"refresh_kronos_forecast_{symbol}",
-            ):
-                try:
-                    import model.prediction as pred_mod
-
-                    s = st.session_state
-                    current_ticker = symbol
-                    current_timeframe = timeframe
-                    lookback_value = s.get(f"kronos_lookback_{current_ticker}", 240)
-                    pred_len_value = s.get(f"kronos_predlen_{current_ticker}", 12)
-
-                    # Ensure the Kronos predictor is loaded before forecasting.
-                    # Reuse the single session-wide forecaster so we don't
-                    # hold two copies of the model in memory.
-                    if getattr(pred_mod, "predictor", None) is None:
-                        pred_mod.predictor = ensure_kronos_forecaster()
-
-                    # Generate prediction with selected parameters
-                    logger.info(f"[Candlesticks] Generating Kronos forecast for {current_ticker} ({current_timeframe})")
-                    pred_df, formatted_df, expected_return, max_drawdown, volatility = pred_mod.generate_prediction(
-                        current_ticker, current_timeframe, lookback_value, pred_len_value
-                    )
-
-                    # Current price is the last *historical* close (the same
-                    # baseline generate_prediction used for expected return),
-                    # not the first predicted bar's open.
-                    _hist = s.get("candle_dataframes", {}).get(
-                        f"{current_ticker}|{current_timeframe}"
-                    )
-                    if _hist is None or _hist.empty:
-                        _hist = load_candle_cache(current_ticker, current_timeframe)
-                    current_price = (
-                        float(_hist["close"].iloc[-1]) if not _hist.empty else None
-                    )
-                    pred_close = (
-                        pred_df['close'].iloc[-1]
-                        if len(pred_df) > 0 and 'close' in pred_df.columns
-                        else None
-                    )
-
-                    # Store results in session state; they are rendered below
-                    # the candlestick chart / indicators.
-                    s[f"kronos_result_{symbol}"] = {
-                        "ok": True,
-                        "ticker": current_ticker,
-                        "timeframe": current_timeframe,
-                        "formatted": formatted_df,
-                        "current_price": current_price,
-                        "predicted_price": pred_close,
-                        "expected_return": expected_return,
-                        "max_drawdown": max_drawdown,
-                        "volatility": volatility,
-                    }
-
-                except Exception as e:
-                    s[f"kronos_result_{symbol}"] = {"ok": False, "error": str(e)}
-                    logger.error(f"[Candlesticks] Error: {e}", exc_info=True)
-
         # Refresh the cache from the API when the existing on-disk bars are
         # stale relative to the user's chosen timeframe. The chart fragment
         # renders every 1s, so we need a gate that doesn't hammer the TDA REST
@@ -253,7 +163,7 @@ def render_candlesticks_frag():
         chart_label = ""
 
         if not historical_df.empty:
-            recent = historical_df.tail(500).dropna(subset=["open", "high", "low", "close"])
+            recent = historical_df.tail(512).dropna(subset=["open", "high", "low", "close"])
             chart_df = recent[["datetime", "open", "high", "low", "close", "volume"]].copy()
             # Remove duplicate datetime entries from historical data
             chart_df = chart_df.drop_duplicates(subset=["datetime"], keep="last")
@@ -263,7 +173,7 @@ def render_candlesticks_frag():
             if historical_df is None or historical_df.empty:
                 historical_df = load_candle_cache(symbol, "1d")
             if not historical_df.empty:
-                recent = historical_df.tail(500).dropna(subset=["open", "high", "low", "close"])
+                recent = historical_df.tail(512).dropna(subset=["open", "high", "low", "close"])
                 chart_df = recent[["datetime", "open", "high", "low", "close", "volume"]].copy()
                 # Remove duplicate datetime entries from historical data
                 chart_df = chart_df.drop_duplicates(subset=["datetime"], keep="last")
@@ -434,7 +344,7 @@ def render_candlesticks_frag():
                     chart_df = chart_df.sort_values("datetime").reset_index(drop=True)
                     # Scale trailing cap to the timeframe so today + recent days
                     # remain visible at intraday granularities.
-                    max_bars = 1500 if tf_minutes else 500
+                    max_bars = 1500 if tf_minutes else 512
                     if len(chart_df) > max_bars:
                         chart_df = chart_df.tail(max_bars).reset_index(drop=True)
             except Exception:
@@ -483,7 +393,7 @@ def render_candlesticks_frag():
                         "volume": float(_vol_idx),
                     }])
                     chart_df = pd.concat([chart_df, _live_bar_idx], ignore_index=True).sort_values("datetime").reset_index(drop=True)
-                    _max_bars_idx = 1500 if _tf_min_idx else 500
+                    _max_bars_idx = 1500 if _tf_min_idx else 512
                     if len(chart_df) > _max_bars_idx:
                         chart_df = chart_df.tail(_max_bars_idx).reset_index(drop=True)
             except Exception:
@@ -577,59 +487,3 @@ def render_candlesticks_frag():
                 symbol=symbol,
             )
         st.caption(f"{s.candlestick_label} bars ({len(s.candlestick_data)})")
-
-        # --- Kronos forecast results (rendered below the chart + indicators) ---
-        _kronos_result = s.get(f"kronos_result_{symbol}")
-        if _kronos_result:
-            if _kronos_result.get("ok"):
-                st.success(
-                    f"Kronos forecast refreshed for "
-                    f"{_kronos_result.get('ticker', symbol)} "
-                    f"({_kronos_result.get('timeframe', timeframe)})!"
-                )
-                # Prepare forecast display
-                styled_df = None
-                if _kronos_result.get("formatted") is not None:
-                    _kronos_display = _kronos_result["formatted"].copy()
-                    _ohlc_cols = [c for c in ("open", "high", "low", "close") if c in _kronos_display.columns]
-                    if _ohlc_cols:
-                        _kronos_display[_ohlc_cols] = _kronos_display[_ohlc_cols].round(2)
-                    if "volume" in _kronos_display.columns:
-                        _kronos_display["volume"] = _kronos_display["volume"].round(0)
-                    current_price = _kronos_result.get("current_price")
-                    fmt = {}
-                    for col in ("open", "high", "low", "close"):
-                        if col in _kronos_display.columns:
-                            fmt[col] = "{:.2f}"
-                    if "volume" in _kronos_display.columns:
-                        fmt["volume"] = "{:.0f}"
-                    if "close" in _kronos_display.columns and current_price is not None:
-                        def _color_close(v):
-                            if pd.isna(v):
-                                return ""
-                            try:
-                                return "background-color:#90EE90;" if float(v) > float(current_price) else "background-color:#FFB6C1;"
-                            except Exception:
-                                return ""
-                        styled_df = _kronos_display.style.map(_color_close, subset=["close"]).format(fmt)
-                    else:
-                        styled_df = _kronos_display.style.format(fmt)
-                # Layout: forecast table left, summary right
-                cols = st.columns([4, 1])
-                with cols[0]:
-                    if styled_df is not None:
-                        st.dataframe(styled_df, hide_index=True, use_container_width=True)
-                with cols[1]:
-                    st.markdown(f"**Summary for {_kronos_result.get('ticker', symbol)}:**")
-                    if _kronos_result.get("current_price") is not None:
-                        st.markdown(f"Current Price: ${_kronos_result['current_price']:.2f}")
-                    if _kronos_result.get("predicted_price") is not None:
-                        st.markdown(f"Predicted Price: ${_kronos_result['predicted_price']:.2f}")
-                    if _kronos_result.get("expected_return") is not None:
-                        st.markdown(f"Expected Return: {_kronos_result['expected_return']:.2f}%")
-                    if _kronos_result.get("max_drawdown") is not None:
-                        st.markdown(f"Maximum Drawdown: {_kronos_result['max_drawdown']:.2f}%")
-                    if _kronos_result.get("volatility") is not None:
-                        st.markdown(f"Volatility: {_kronos_result['volatility']:.2f}%")
-            else:
-                st.error(f"Failed to refresh forecast: {_kronos_result.get('error')}")

@@ -24,7 +24,7 @@ def _run_ticker_signals(symbol: str) -> dict[str, Any] | None:
 
     Mirrors the pipeline in ``fetch_data`` + ``compute_state`` but keeps all
     state local so the Trade Signals tab can scan every ticker in
-    ``ticker_history.json`` without disturbing the main session state.
+    ``ticker_list.json`` without disturbing the main session state.
     Returns ``None`` if data cannot be loaded.
     """
     # Pre-filter the raw chain to selected expirations (Trade Signals scan).
@@ -224,7 +224,7 @@ def render_trade_signals():
         with st.expander("How to read these signals", expanded=False):
             st.markdown("Data &mdash; Each row is a single option (Type + Strike + Expiration). Only **OTM + ATM** options with positive OI and price are used.\n\n**VRP** &mdash; `(IV - RV) x 100`. &gt;+5% option expensive (sell premium). &lt;-2% option cheap (buy premium).\n\n**IV Skew (25D)** &mdash; `Put IV - Call IV`. Positive -> puts expensive. Negative -> calls expensive.\n\n**IV Rank** &mdash; Where the latest daily return ranks in the trailing 52-week range of daily returns. &gt;70 high (sell premium), &lt;30 low (buy premium).\n\n**Market Bias** &mdash; Auto-detected from gamma flip, net GEX, IV skew, OI wall, IV rank.\n\n**Strategies** &mdash; Long/Short Calls/Puts, Spreads, Iron Condor, Butterfly, Straddle, Strangle, Calendar.")
 
-        scan_all = st.checkbox("Scan all tickers in ticker_history.json", value=False, key="scan_all_tickers")
+        scan_all = st.checkbox("Scan all tickers in ticker_list.json", value=False, key="scan_all_tickers")
 
         c1, c2 = st.columns([1, 2])
         with c1:
@@ -271,9 +271,9 @@ def render_trade_signals():
                 else:
                     st.info("Click 'Run scan' to see strategy signals")
             else:
-                tickers = list(s.get("ticker_history", []))
+                tickers = list(s.get("ticker_list", []))
                 if not tickers:
-                    st.info("No tickers in ticker_history.json")
+                    st.info("No tickers in ticker_list.json")
                 else:
                     if run:
                         st.session_state.ticker_scan_empty = False

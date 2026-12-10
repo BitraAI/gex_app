@@ -129,8 +129,25 @@ def _clear_alert_timestamp(symbol: str, signal_type: str) -> None:
     state_symbol[signal_type] = None
 
 
-def generate_telegram_alerts() -> list[str]:
+def clear_alert_timestamps(symbol: str) -> None:
+    """Clear both CALL and PUT dedup timestamps for one symbol.
+
+    Called by the flow grid when a ticker leaves its GEX wall zone, so a
+    later re-entry alerts again even though the alert scan only runs for
+    tickers whose Kronos forecast was just refreshed.
+    """
+    _clear_alert_timestamp(symbol, "call")
+    _clear_alert_timestamp(symbol, "put")
+
+
+def generate_telegram_alerts(tickers: list[str] | None = None) -> list[str]:
     """Generate Telegram alerts for qualifying BUY signals.
+
+    Args:
+        tickers: Optional display symbols to scan. When omitted, every tracked
+            ticker (plus the currently selected symbol) is scanned. The flow
+            grid passes only the tickers whose Kronos forecast was just
+            refreshed by the GEX-zone trigger.
 
     Returns a list of alert strings (max 5) for symbols that meet the criteria.
     Only sends alerts during US market hours (09:30-16:00 ET, Mon-Fri).
@@ -142,13 +159,24 @@ def generate_telegram_alerts() -> list[str]:
     alerts: list[str] = []
     s = st.session_state
 
-    # Get the current symbol and all tracked tickers
-    current_sym = _normalize_display_symbol(s.get("symbol", ""))
-    tickers = list(s.get("ticker_history", []))
+    if tickers is None:
+        # Get the current symbol and all tracked tickers
+        current_sym = _normalize_display_symbol(s.get("symbol", ""))
+        tickers = list(s.get("ticker_list", []))
 
-    # If current symbol is not in ticker history, add it
-    if current_sym and current_sym not in tickers:
-        tickers = [current_sym] + tickers
+        # If current symbol is not in ticker history, add it
+        if current_sym and current_sym not in tickers:
+            tickers = [current_sym] + tickers
+    else:
+        # Normalize and dedupe the explicit list, preserving order.
+        seen: set[str] = set()
+        normalized: list[str] = []
+        for ticker in tickers:
+            t_upper = _normalize_display_symbol(ticker)
+            if t_upper and t_upper not in seen:
+                seen.add(t_upper)
+                normalized.append(t_upper)
+        tickers = normalized
 
     for ticker in tickers:
         if len(alerts) >= 5:

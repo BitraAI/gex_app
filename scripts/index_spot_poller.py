@@ -167,7 +167,7 @@ class IndexSpotPoller:
                             # allow_auto_create=False so the poller never
                             # creates phantom _ticker_flows entries for
                             # index symbols the user hasn't added to their
-                            # ticker_history (prevents phantom grid rows).
+                            # ticker_list (prevents phantom grid rows).
                             logger.debug("Updating index %s spot: $%.2f", ticker_upper, spot_price)
                             self._atm_service.set_ticker_spot(ticker_upper, spot_price, allow_auto_create=False)
                         else:

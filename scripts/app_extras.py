@@ -43,7 +43,7 @@ def render_news_frag():
         st.info("News service not initialized.")
         return
 
-    tickers = s.get("ticker_history", [])
+    tickers = s.get("ticker_list", [])
     if not tickers:
         st.info("No tickers tracked yet.")
         return
@@ -421,7 +421,7 @@ def render_unusual_trades():
         key="uw_scope",
     )
     if scope == "All tickers":
-        tickers = list(s.get("ticker_history", []))
+        tickers = list(s.get("ticker_list", []))
     else:
         tickers = [s.get("symbol", "")] if s.get("symbol") else []
     if not tickers:

@@ -29,8 +29,8 @@ model/
 ├── __init__.py            # exports + model_dict / get_model_class
 ├── kronos.py              # KronosTokenizer, Kronos, KronosPredictor
 ├── module.py              # BSQuantizer, RoPE attention, transformer blocks
-├── prediction.py          # runnable single-series example
-├── prediction_batch.py    # runnable batch example
+├── prediction.py          # runnable single-series example (refreshes the parquet first)
+├── prediction_batch.py    # runnable batch example (ticker_list.json, 5m, refreshes parquets first)
 ├── kronos_model/          # model weights + config.json (~391 MB)
 ├── kronos_tokenizer/      # tokenizer weights + config.json (~16 MB)
 └── model/                 # stray duplicate copy of the two weight dirs (unused)
@@ -39,8 +39,8 @@ model/
 - The app loads the **top-level** `model/kronos_model` and
   `model/kronos_tokenizer`.
 - The nested `model/model/` folder is an unused duplicate and can be deleted.
-- `prediction.py` / `prediction_batch.py` execute at import time — run them, do
-  not import them.
+- `prediction.py` / `prediction_batch.py` guard execution with
+  `if __name__ == "__main__"` and can be run or imported safely.
 
 ---
 
@@ -103,8 +103,6 @@ KronosPredictor(model, tokenizer, device=None, max_context=512, clip=5)
 | `predict` | `predict(df, x_timestamp, y_timestamp, pred_len, T=1.0, top_k=0, top_p=0.9, sample_count=1, verbose=True)` → `DataFrame` indexed by `y_timestamp` with `open, high, low, close, volume, amount` |
 | `predict_batch` | `predict_batch(df_list, x_timestamp_list, y_timestamp_list, pred_len, ...)` → `list[DataFrame]` in input order |
 | `generate` | `generate(x, x_stamp, y_stamp, pred_len, T, top_k, top_p, sample_count, verbose)` — low-level tensor path |
-| `generate_forecast` | `generate_forecast(historical_df, pred_len=6, lookback=240, sample_count=5, temperature=1.0, top_p=0.9, verbose=False)` → `(mean_df, confidence)`; draws independent Kronos samples |
-| `get_forecast_summary` | `get_forecast_summary(forecast_list, historical_df=None, sample_count=None)` → dict with `change_pct`, `confidence`, `last_price`, `first_price`, `sample_count` |
 
 **Input contract:** `open/high/low/close` required; `volume` optional (zeros
 if missing); `amount` derived from `volume × mean(price)` if absent.
@@ -135,7 +133,7 @@ tokenizer = KronosTokenizer.from_pretrained("model/kronos_tokenizer")
 model = Kronos.from_pretrained("model/kronos_model")
 predictor = KronosPredictor(model, tokenizer, device="cuda:0", max_context=512)
 
-lookback, pred_len = 240, 6
+lookback, pred_len = 256, 4
 x_df = df[["open", "high", "low", "close", "volume"]].iloc[-lookback:]
 x_ts = df["datetime"].iloc[-lookback:]
 y_ts = pd.date_range(
@@ -145,7 +143,7 @@ y_ts = pd.date_range(
 
 pred_df = predictor.predict(
     df=x_df, x_timestamp=x_ts, y_timestamp=y_ts,
-    pred_len=pred_len, T=1.0, top_p=0.9, sample_count=5,
+    pred_len=pred_len, T=1.0, top_p=0.9, sample_count=1,
 )
 ```
 
@@ -156,27 +154,38 @@ pred_list = predictor.predict_batch(
     df_list=[df1, df2, df3],
     x_timestamp_list=[x1, x2, x3],
     y_timestamp_list=[y1, y2, y3],
-    pred_len=6, T=1.0, top_p=0.9, sample_count=5,
+    pred_len=4, T=1.0, top_p=0.9, sample_count=1,
     verbose=False,
 )
 ```
 
 ### App-style Kronos forecast
 
+`model/prediction.py` wraps the predictor and refreshes the parquet first:
+
 ```python
-mean_df, confidence = predictor.generate_forecast(
-    historical_df, pred_len=6, lookback=240,
-    sample_count=5, temperature=1.0, top_p=0.9,
+from model.prediction import generate_prediction, initialize_models
+
+predictor = initialize_models()          # or reuse the session predictor
+pred_df, formatted, expected_return, max_drawdown, volatility = generate_prediction(
+    "SPY", "5m", 256, 4,
+    temperature=1.0, top_p=0.9, sample_count=1,
+    predictor=predictor,
 )
-summary = predictor.get_forecast_summary(mean_df, historical_df, 5)
-# summary["change_pct"], summary["confidence"], ...
 ```
 
-`generate_forecast` draws `sample_count` **independent Kronos samples** (each a
-`predict(..., sample_count=1)` call), averages them bar-by-bar into a mean
-`DataFrame`, returns `(mean_df, confidence)`, and caches the raw samples on the
-instance. `get_forecast_summary` turns the mean path + historical bars into
-`change_pct` (forecast close vs. the last historical close) and `confidence`.
+`model/prediction_batch.py` does the same for every ticker in
+`ticker_list.json` and returns dashboard cache entries:
+
+```python
+from model.prediction_batch import run_batch
+
+entries = run_batch(predictor=predictor)   # {ticker: {"forecast_df", "forecast_summary"}}
+```
+
+`run_batch` refreshes each parquet, calls `predict_batch` once, and anchors
+every series to the newest last bar so all tickers predict the same future
+timestamps.
 
 ---
 
@@ -203,39 +212,49 @@ model = Kronos.from_pretrained("model/kronos_model")
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `kronos_enabled` | `True` | Master switch (sidebar checkbox) |
-| `kronos_params` | `{pred_len: 6, sample_count: 5, temperature: 1.0, top_p: 0.9}` | Sampling config |
+| `kronos_enabled` | `True` | Master switch for the Order Flow refresh button and GEX-zone trigger |
 | `kronos_forecaster` | built on first use | Shared `KronosPredictor` |
 | `kronos_forecasts_cache` | `{}` | `ticker → {"forecast_df", "forecast_summary"}` |
-| `_kronos_update_ts` | `0.0` | Last update epoch seconds (throttle) |
+| `kronos_result_{symbol}` | — | Latest Kronos-tab result (selected ticker) |
+| `_kronos_zone_state` / `_kronos_zone_last_update` | `{}` | Per-ticker zone entry state and throttle timestamps |
 
 ### Update flow
 
 1. One `KronosPredictor` is created and stored in `kronos_forecaster` (device
    via `_kronos_device()`).
-2. `_update_kronos_forecast()` reads `candles/{TICKER}_5m.parquet` (fallback
-   `_1m`, `_1d`), requires **≥ 400 rows**, and uses the last **240** bars.
-3. It calls `generate_forecast(...)` + `get_forecast_summary(...)` and caches
-   `{"forecast_df", "forecast_summary"}` per ticker.
-4. Auto-refreshes every 5 minutes (`_KRONOS_UPDATE_INTERVAL = 300`) during
-   market hours; the **🔄 Refresh Kronos Forecast** button forces an update.
-5. UI: sidebar **Kronos Forecast** toggle (`scripts/app_views.py`); the
-   forecast overlay on the candlestick chart (`scripts/app_candlesticks.py`).
+2. `_update_kronos_forecast()` delegates to
+   `model.prediction_batch.run_batch()`, the same path the
+   **🔄 All Kronos Forecasts** button uses. It refreshes each
+   ticker's `candles/{TICKER}_5m.parquet` from Schwab, requires
+   **≥ 256 rows**, and feeds the last **256** bars as one batch.
+3. `run_batch()` returns `{"forecast_df", "forecast_summary"}` per ticker,
+   which `_update_kronos_forecast()` stores in `kronos_forecasts_cache`.
+4. The **🔄 All Kronos Forecasts** button re-runs the batch; there is
+   no separate timer. When spot enters a stable call/put wall range, the
+   affected ticker is refreshed through `generate_prediction()` with
+   `5m`, `lookback=256`, `pred_len=4`, `sample_count=1`, `T=1.0`,
+   `top_p=0.9` (see `_maybe_update_kronos_on_zone()` in `scripts/flow.py`).
+5. UI: the **Kronos** tab (`scripts/app_kronos.py`) renders the per-ticker
+   sliders and forecast table; the Order Flow tab's **Kronos Forecast** column
+   reads `kronos_forecasts_cache`.
 
-`forecast_summary` provides `change_pct` (used for logging) and `confidence`.
+`forecast_summary` carries `change_pct`, `current_close`, `predicted_close`,
+`timeframe`, `lookback`, `pred_len`, `sample_count`, `temperature`, `top_p`.
 
 ---
 
 ## 8. Data requirements
 
-- File: `candles/{TICKER}_5m.parquet` (preferred), falling back to `_1m` then
-  `_1d` in the same directory.
+- File: `candles/{TICKER}_5m.parquet` (refreshed from Schwab right before it
+  is read); the single-ticker Kronos tab uses the selected timeframe.
 - Columns: `datetime`, `open`, `high`, `low`, `close`, `volume`.
-- Minimum **400 rows**; the app slices the last 240 bars as context.
+- The batch requires **≥ 256 rows** and slices the last 256 bars as context;
+  the single-ticker tab defaults to a 400-bar lookback (clamped to the data).
 - `datetime` is stored as integer epoch **milliseconds** (as written by
   `scripts/client.py`); the predictor converts it to timezone-aware
   `US/Eastern`. Plain datetime-like columns also work.
-- `pred_len` defaults to `6` via `kronos_params`; the code fallback is `120`.
+- Batch `pred_len` is hard-coded to `4` (`model/prediction_batch.py`); the
+  single-ticker tab defaults to `120`.
 
 ---
 
@@ -249,7 +268,7 @@ model = Kronos.from_pretrained("model/kronos_model")
 | Batch length error | All `df_list` histories and `pred_len` must match. |
 | Out of memory | Reduce `max_context`, `sample_count`, or `pred_len`. |
 | Slow first call | First load reads ~391 MB of weights; reuse the cached predictor. |
-| Stale forecasts | Wait for the 5-min refresh or click **🔄 Refresh Kronos Forecast**. |
+| Stale forecasts | Click **🔄 All Kronos Forecasts** (Order Flow) or **🔄 Kronos Forecast** (Kronos tab); every forecast path refreshes the parquet from Schwab first. |
 
 ---
 
@@ -258,10 +277,16 @@ model = Kronos.from_pretrained("model/kronos_model")
 1. Create **one** `KronosPredictor` and keep it in session state; never reload
    per Streamlit rerun.
 2. Feed raw OHLCV — normalization is handled internally.
-3. Use 5-minute bars with ≥ 400 rows for stable forecasts.
+3. Use 5-minute bars: the batch/zone path requires ≥ 256 rows (256-bar
+   context); the Kronos tab defaults to a 400-bar lookback.
 4. Prefer GPU when available; CPU works for portability.
-5. Treat forecasts as samples from Kronos: average `sample_count` samples and
-   report a confidence range, not a single-path price.
+5. Treat forecasts as samples from Kronos: raise `sample_count` to average
+   several paths and report their dispersion, not a single-path price.
+
+**Optimal sampling parameters vary by market regime:**
+- **Trending Markets:** Use lower temperature (T=0.7) and higher sample_count (5) to reduce noise
+- **Ranging Markets:** Increase T to 1.2 to capture false breakout scenarios
+- **High Volatility:** Reduce top_p to 0.8 for more conservative predictions
 
 ---
 
@@ -271,14 +296,18 @@ model = Kronos.from_pretrained("model/kronos_model")
 - `model/module.py` — quantizer + transformer building blocks
 - `model/__init__.py` — exports and `model_dict`
 - `model/prediction.py`, `model/prediction_batch.py` — runnable examples
-- `scripts/flow.py` — forecast update, session state, caches, display
-- `scripts/app_views.py` — sidebar Kronos toggle
-- `scripts/app_candlesticks.py` — candlestick chart + forecast overlay
+- `scripts/flow.py` — forecast cache, Order Flow column, GEX-zone trigger
+- `scripts/app_kronos.py` — Kronos tab controls and forecast table
+- `scripts/client.py` — candle cache read/write + `fetch_candles_smart`
 
 ---
 
 ## Revision history
 
+- **2026-12-09** — Documented the refresh-before-read parquet path, the
+  `sample_count` parameter, `prediction_batch.run_batch()`, and the per-ticker
+  GEX-zone refresh. Removed the deleted `generate_forecast` /
+  `get_forecast_summary` API and the stale 5-minute auto-refresh references.
 - **2026-12-04** — Replaced "Monte-Carlo" wording with Kronos sampling
   terminology to match what the model actually does.
 - **2026-12-03** — Rewrote this README to match the current code: accurate

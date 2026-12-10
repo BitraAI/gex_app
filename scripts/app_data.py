@@ -21,7 +21,7 @@ from scripts.client import (create_client, fetch_option_chain, get_yield,
                              fetch_candles_smart, load_candle_cache)
 from scripts.streaming_service import StreamingService
 from scripts.option_streaming_service import (AtmOptionVolumeService,
-                                               _save_ticker_history,
+                                               _save_ticker_list,
                                                _normalize_display_symbol)
 from scripts.calculations import parse_option_chain, build_greeks_lookup, aggregate_by_strike, aggregate_by_expiration
 
@@ -34,7 +34,7 @@ from scripts.index_spot_poller import IndexSpotPoller
 
 
 def sync_index_poller() -> None:
-    """Re-sync the IndexSpotPoller's ticker set with the current ticker_history.
+    """Re-sync the IndexSpotPoller's ticker set with the current ticker_list.
 
     Called whenever a ticker is added or removed so the poller stops polling
     symbols the user no longer tracks (prevents phantom _ticker_flows
@@ -42,7 +42,7 @@ def sync_index_poller() -> None:
     """
     poller = st.session_state.get("index_spot_poller")
     if poller:
-        poller.update_tickers(list(st.session_state.get("ticker_history", [])))
+        poller.update_tickers(list(st.session_state.get("ticker_list", [])))
 
 
 def init_client():
@@ -241,10 +241,10 @@ def fetch_data(symbol: str) -> bool:
     st.session_state.spot = spot
     st.session_state.symbol = symbol
     st.session_state.spot_cache[_normalize_display_symbol(symbol)] = spot
-    if symbol not in st.session_state.ticker_history:
-        st.session_state.ticker_history.insert(0, symbol)
-        st.session_state.ticker_history = st.session_state.ticker_history[:20]
-        _save_ticker_history(st.session_state.ticker_history)
+    if symbol not in st.session_state.ticker_list:
+        st.session_state.ticker_list.insert(0, symbol)
+        st.session_state.ticker_list = st.session_state.ticker_list[:20]
+        _save_ticker_list(st.session_state.ticker_list)
         sync_index_poller()
     st.session_state.last_refresh = datetime.now()
     st.session_state.underlying_20d_rv = run_async(get_20d_rv(st.session_state.client, symbol))

@@ -1,12 +1,26 @@
-import pandas as pd
-import sys, os
+import asyncio
 import logging
+import os
+import sys
+
+import pandas as pd
 
 sys.path.append("./")
 from model import Kronos, KronosTokenizer, KronosPredictor
 from huggingface_hub import snapshot_download
 
 logger = logging.getLogger(__name__)
+
+try:
+    from zoneinfo import ZoneInfo
+    _EASTERN_TZ = ZoneInfo("America/New_York")
+except Exception:  # pragma: no cover - fallback for environments without zoneinfo
+    import pytz
+    _EASTERN_TZ = pytz.timezone("America/New_York")
+
+# Columns the forecaster actually consumes. Candle caches also carry a
+# ``symbol`` string column that would otherwise be decoded on every call.
+_FORECAST_COLUMNS = ["datetime", "open", "high", "low", "close", "volume"]
 
 
 # Interval between consecutive bars for each UI timeframe key.
@@ -28,7 +42,7 @@ TIMEFRAME_CALENDAR_STEPS = {
 }
 
 
-def _timeframe_step(timeframe: str):
+def _get_timeframe(timeframe: str):
     """Return the bar interval for a UI timeframe key (e.g. '5m', '1d')."""
     step = TIMEFRAME_STEPS.get(timeframe)
     if step is None:
@@ -40,16 +54,17 @@ def _timeframe_step(timeframe: str):
 
 def _future_timestamps(last_timestamp, pred_len: int, timeframe: str):
     """Build future bar timestamps spaced at the selected timeframe's interval."""
-    step = _timeframe_step(timeframe)
-    return pd.Series(
-        [last_timestamp + step * (i + 1) for i in range(pred_len)],
-        dtype='datetime64[ns]',
-    )
+    step = _get_timeframe(timeframe)
+    if isinstance(step, pd.Timedelta):
+        # Fixed intervals: build the whole index in C. ``date_range`` keeps the
+        # start's tz. Wrap in a Series because the predictor uses ``.dt``.
+        return pd.Series(pd.date_range(start=last_timestamp + step, periods=pred_len, freq=step))
+    # Calendar offsets (e.g. '1M') must stay anchored to the original timestamp;
+    # ``date_range`` would instead snap to month-end and change the spacing.
+    return pd.Series([last_timestamp + step * (i + 1) for i in range(pred_len)])
 
 
-def forecast_dataframe(df, timeframe, lookback, pred_len, predictor_obj=None,
-                       sample_count=1, temperature=1.0, top_p=0.9,
-                       verbose=False):
+def forecast_dataframe(df, timeframe, lookback, pred_len, predictor, sample_count=1, temperature=1.0, top_p=0.9, verbose=False):
     """Run Kronos over an OHLCV DataFrame and return the forecast DataFrame.
 
     Shared by the single-ticker dashboard forecast (``generate_prediction``)
@@ -61,29 +76,34 @@ def forecast_dataframe(df, timeframe, lookback, pred_len, predictor_obj=None,
         timeframe: UI timeframe key (e.g. '5m', '1h') controlling bar spacing.
         lookback: Number of trailing bars fed to the model.
         pred_len: Number of future bars to predict.
-        predictor_obj: KronosPredictor to use; defaults to the module-level one.
+        predictor: KronosPredictor instance to use (required; there is no
+            module-level fallback).
         sample_count / temperature / top_p: Sampling controls.
         verbose: Forwarded to the predictor (progress logging).
     """
-    model = predictor_obj if predictor_obj is not None else globals().get("predictor")
-    if model is None:
-        raise RuntimeError("Kronos predictor is not initialized")
+    if predictor is None:
+        raise ValueError("predictor is required")
 
     lookback = max(1, min(int(lookback), len(df)))
-    x_df = df[['open', 'high', 'low', 'close', 'volume']].iloc[-lookback:]
-    x_timestamp = df['datetime'].iloc[-lookback:]
 
-    last_timestamp = pd.Timestamp(df['datetime'].iloc[-1], unit='ms')
-    future_timestamps = _future_timestamps(last_timestamp, pred_len, timeframe)
+    # Slice rows first, then select columns: only the lookback window is copied
+    # instead of every row, and unrelated cache columns (e.g. ``symbol``) are
+    # never materialized. 
+    x_df = df[['open', 'high', 'low', 'close','volume']].iloc[-lookback:]
 
-    return model.predict(
+    # Convert the epoch-ms timestamps once and reuse the last historical bar as
+    # the anchor for the future timestamps (previously converted twice).
+    x_timestamp = pd.to_datetime(df['datetime'].iloc[-lookback:], unit='ms', utc=True)
+    y_timestamp = _future_timestamps(x_timestamp.iloc[-1], pred_len, timeframe)
+
+    return predictor.predict(
         df=x_df,
-        x_timestamp=pd.to_datetime(x_timestamp, unit='ms', utc=True),
-        y_timestamp=pd.to_datetime(future_timestamps, unit='ns', utc=True),
+        x_timestamp=x_timestamp,
+        y_timestamp=y_timestamp,
         pred_len=pred_len,
-        T=temperature,
-        top_p=top_p,
-        sample_count=sample_count,
+        T=temperature,              # Temperature: lower=more deterministic, higher=more creative
+        top_p=top_p,                # Nucleus sampling: considers top 90% probability mass
+        sample_count=sample_count,  # Ensemble forecasting: average multiple paths
         verbose=verbose,
     )
 
@@ -95,45 +115,46 @@ def format_prediction_output(pred_df):
         pred_df: Raw prediction DataFrame with DatetimeIndex
 
     Returns:
-        Formatted DataFrame with string timestamps and None for missing values
+        Formatted DataFrame with string timestamps and missing columns as NaN
     """
     if not isinstance(pred_df.index, pd.DatetimeIndex):
         return pred_df
 
-    # Convert timestamps to US/Eastern for display
+    # Convert timestamps to US/Eastern for display. The tz is resolved once at
+    # module load; a failed conversion falls back to the raw index formatting.
     idx = pred_df.index
     try:
         if idx.tz is None:
             idx = idx.tz_localize('UTC')
-        # Use zoneinfo for America/New_York
-        try:
-            from zoneinfo import ZoneInfo
-            eastern = idx.tz_convert(ZoneInfo('America/New_York'))
-        except Exception:
-            # Fallback to pytz if zoneinfo unavailable
-            import pytz
-            eastern = idx.tz_convert(pytz.timezone('America/New_York'))
-        formatted_index = eastern.strftime('%b %d, %I:%M %p')
+        formatted_index = idx.tz_convert(_EASTERN_TZ).strftime('%b %d, %I:%M %p')
     except Exception:
-        # Fallback to original formatting if conversion fails
         formatted_index = pred_df.index.strftime('%b %d, %I:%M %p')
 
-    # Get available columns, provide None for missing ones
     columns = ['open', 'high', 'low', 'close', 'volume']
-    result_data = {}
 
-    for col in columns:
-        if col in pred_df.columns:
-            result_data[col] = pred_df[col]
-        else:
-            result_data[col] = pd.Series([None] * len(pred_df))
+    # ``reindex`` both selects the known columns and inserts NaN for any that
+    # the predictor omitted, in one vectorized pass.
+    result_df = pred_df.reindex(columns=columns)
+    result_df.insert(0, 'Time', formatted_index.to_numpy())
 
-    result_df = pd.DataFrame({
-        'Time': formatted_index,
-        **result_data
-    }).reset_index(drop=True)
+    return result_df.reset_index(drop=True)
 
-    return result_df
+
+def calculate_expected_return(current_close, predicted_close):
+    """Calculate expected percentage return.
+
+    Args:
+        current_close (float): Current closing price
+        predicted_close (float): Predicted closing price
+
+    Returns:
+        float: Expected percentage return as percentage
+    """
+    if current_close == 0:
+        raise ValueError("Current closing price cannot be zero")
+
+    expected_return = (predicted_close - current_close) / current_close * 100
+    return expected_return
 
 
 def calculate_max_drawdown(highs, lows):
@@ -158,24 +179,7 @@ def calculate_max_drawdown(highs, lows):
     max_drawdown = (max_high - min_low) / max_high * 100
     return max_drawdown
 
-
-def calculate_expected_return(current_close, predicted_close):
-    """Calculate expected percentage return.
-
-    Args:
-        current_close (float): Current closing price
-        predicted_close (float): Predicted closing price
-
-    Returns:
-        float: Expected percentage return as percentage
-    """
-    if current_close == 0:
-        raise ValueError("Current closing price cannot be zero")
-
-    expected_return = (predicted_close - current_close) / current_close * 100
-    return expected_return
-
-
+    
 def calculate_volatility(closes, pred_len):
     """Calculate volatility based on predicted closing prices.
 
@@ -200,7 +204,80 @@ def calculate_volatility(closes, pred_len):
 
     return volatility
 
-def generate_prediction(ticker, timeframe, lookback=240, pred_len=6, verbose=False):
+
+def _candle_cache_path(ticker: str, timeframe: str) -> str:
+    """Resolve ``candles/{ticker}_{timeframe}.parquet``, trying index aliases.
+
+    Index symbols are cached with or without a leading ``$`` depending on the
+    writer, so consider the ticker as given, without ``$``, and with ``$``.
+    When several exist, use the most recently written file: e.g. both
+    ``SPX_5m`` and ``$SPX_5m`` may exist and only one is refreshed.
+    """
+    canonical = ticker.lstrip("$")
+    names = dict.fromkeys((ticker, canonical, f"${canonical}"))
+    candidates = [f"./candles/{name}_{timeframe}.parquet" for name in names]
+    existing = [path for path in candidates if os.path.exists(path)]
+    if existing:
+        return max(existing, key=os.path.getmtime)
+    return candidates[0]
+
+
+def _read_candles(parquet_path: str) -> pd.DataFrame:
+    """Load only the OHLCV columns the forecaster needs.
+
+    The cache also stores a ``symbol`` string column (and parquet metadata
+    columns); skipping them cuts decode work and memory on every forecast.
+    Falls back to a full read for an unexpected/older schema.
+    """
+    try:
+        return pd.read_parquet(parquet_path, columns=_FORECAST_COLUMNS)
+    except (KeyError, ValueError):
+        # Older/unexpected schema (pyarrow raises ValueError/ArrowInvalid for a
+        # missing column): fall back to a full read.
+        return pd.read_parquet(parquet_path)
+
+
+def refresh_candles(tickers, timeframe: str, verbose: bool = False) -> None:
+    """Fetch the latest bars into the parquet cache right before it is read.
+
+    Uses the app's ``fetch_candles_smart`` (REST fetch + merge + atomic save),
+    the same path the candlestick charts use.  Any failure (missing
+    config/auth, network) is non-fatal: callers fall back to the existing
+    parquet cache.
+
+    Args:
+        tickers: One ticker symbol or an iterable of symbols.
+        timeframe: UI timeframe key (e.g. '5m').
+        verbose: Print refresh warnings/failures to stdout.
+    """
+    if isinstance(tickers, str):
+        tickers = [tickers]
+    tickers = list(tickers)
+
+    try:
+        from scripts.client import create_client, fetch_candles_smart
+    except Exception as exc:
+        if verbose:
+            print(f"Skipping candle refresh ({exc}); using cached parquet")
+        return
+
+    async def _refresh() -> None:
+        client = create_client()
+        for ticker in tickers:
+            try:
+                await fetch_candles_smart(client, ticker, timeframe)
+            except Exception as exc:
+                if verbose:
+                    print(f"Warning: could not refresh {ticker} {timeframe}: {exc}")
+
+    try:
+        asyncio.run(_refresh())
+    except Exception as exc:
+        if verbose:
+            print(f"Skipping candle refresh ({exc}); using cached parquet")
+
+
+def generate_prediction(ticker, timeframe, lookback=400, pred_len=120, temperature=1.0, top_p=0.9, sample_count=1, verbose=False, *, predictor):
     """
     Generate Kronos prediction for a given ticker.
 
@@ -208,11 +285,17 @@ def generate_prediction(ticker, timeframe, lookback=240, pred_len=6, verbose=Fal
         ticker (str): Ticker symbol (e.g., 'SPY', 'AAPL', 'TSLA')
         timeframe (str): Chart timeframe (e.g. '1m', '5m', '1h', '1d'); selects
             both the parquet file and the spacing of the predicted bars.
-        lookback (int): Number of historical periods to use (default: 240)
-        pred_len (int): Number of predictions to generate (default: 6)
+        lookback (int): Number of historical periods to use (default: 400)
+        pred_len (int): Number of predictions to generate (default: 120)
+        temperature (float): Sampling temperature for the predictor (default: 1.0)
+        top_p (float): Nucleus sampling top_p for the predictor (default: 0.9)
+        sample_count (int): Number of sampled paths averaged per forecast
+            (default: 1).
         verbose (bool): Print the forecast table/summary to stdout (CLI use).
             When run from the dashboard this is off — the UI renders results
             itself and printing large DataFrames only bloats the server log.
+        predictor (KronosPredictor): Predictor instance to use (required;
+            there is no module-level fallback).
 
     Returns:
         tuple: (pred_df, formatted_df, expected_return, max_drawdown, volatility)
@@ -224,13 +307,21 @@ def generate_prediction(ticker, timeframe, lookback=240, pred_len=6, verbose=Fal
     """
     _say = print if verbose else (lambda *args, **kwargs: None)
     try:
+        # Refresh the parquet cache immediately before reading it, using the
+        # same REST path as the charts.  If the refresh fails the cached file
+        # is used as-is.
+        refresh_candles(ticker, timeframe, verbose=verbose)
+
         # Load historical data based on selected timeframe
-        parquet_path = f"./candles/{ticker}_{timeframe}.parquet"
-        df = pd.read_parquet(parquet_path)
+        parquet_path = _candle_cache_path(ticker, timeframe)
+        df = _read_candles(parquet_path)
 
         # Generate Prediction
         pred_df = forecast_dataframe(
-            df, timeframe, lookback, pred_len, verbose=verbose
+            df, timeframe, lookback, pred_len,
+            predictor=predictor,
+            sample_count=sample_count,
+            temperature=temperature, top_p=top_p, verbose=verbose,
         )
 
         # Format output
@@ -308,32 +399,26 @@ def initialize_models():
     tokenizer = KronosTokenizer.from_pretrained('./model/kronos_tokenizer')
     model = Kronos.from_pretrained('./model/kronos_model')
 
-    # Instantiate Predictor (GPU when available, otherwise CPU)
+    # Instantiate the Predictor (GPU when available, otherwise CPU)
     try:
         import torch
         device = "cuda:0" if torch.cuda.is_available() else "cpu"
     except Exception:
         device = "cpu"
 
-    global predictor
-    predictor = KronosPredictor(model, tokenizer, device=device, max_context=512)
-
-    return predictor
+    return KronosPredictor(model, tokenizer, device=device, max_context=512)
 
 
 if __name__ == "__main__":
     # Get ticker, timeframe, lookback, and pred_len from command line or use defaults
     ticker = sys.argv[1] if len(sys.argv) > 1 else 'SPY'
     timeframe = sys.argv[2] if len(sys.argv) > 2 else '5m'
-    lookback = int(sys.argv[3]) if len(sys.argv) > 3 else 240
-    pred_len = int(sys.argv[4]) if len(sys.argv) > 4 else 12
+    lookback = int(sys.argv[3]) if len(sys.argv) > 3 else 400
+    pred_len = int(sys.argv[4]) if len(sys.argv) > 4 else 120
     print(f"Generating prediction for {ticker} ({timeframe})...")
 
-    # Initialize models once
-    predictor = initialize_models()
-
-    # Generate prediction
+    # Initialize the model and generate prediction
     pred_df, formatted_df, expected_return, max_drawdown, volatility = generate_prediction(
-        ticker, timeframe, lookback, pred_len, verbose=True
+        ticker, timeframe, lookback, pred_len, verbose=True, predictor=initialize_models()
     )
 

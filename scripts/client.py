@@ -1,4 +1,6 @@
 import logging
+import os
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -307,7 +309,6 @@ TIMEFRAMES = {
     "1d":  {"label": "1d",  "minutes": None, "freq": None,                  "ftype": "DAILY",  "ptype": "YEAR", "period": 1},
     "1w":  {"label": "1w",  "minutes": None, "freq": None,                  "ftype": "WEEKLY", "ptype": "YEAR", "period": 5},
     "1M": {"label": "1M", "minutes": None, "freq": None,                "ftype": "MONTHLY","ptype": "YEAR", "period": 10},
-    "233t": {"label": "233t", "minutes": None, "freq": "EVERY_MINUTE",       "ftype": "MINUTE", "ptype": "DAY",  "period": 3},
 }
 
 
@@ -449,7 +450,26 @@ def save_candle_cache(df: pd.DataFrame, symbol: str, timeframe: str):
         df = pd.concat([existing, df], ignore_index=True)
         df = df.drop_duplicates(subset=["datetime"], keep="last")
         df = df.sort_values("datetime").reset_index(drop=True)
-    df.to_parquet(p, index=False)
+    # Write to a unique temp file then atomically swap it in: candles are now
+    # rewritten every minute (background refresher), and readers (chart,
+    # Kronos) must never observe a half-written parquet.
+    fd, tmp_name = tempfile.mkstemp(dir=CANDLE_CACHE_DIR, suffix=".parquet.tmp")
+    os.close(fd)
+    # mkstemp creates 0600 files; keep the cache's previous permissions (the
+    # app may run with a group-writable candles/ directory).
+    try:
+        os.chmod(tmp_name, p.stat().st_mode & 0o777)
+    except OSError:
+        os.chmod(tmp_name, 0o644)
+    try:
+        df.to_parquet(tmp_name, index=False)
+        os.replace(tmp_name, p)
+    except Exception:
+        try:
+            os.remove(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 async def compute_iv_rank(client: AsyncClient, symbol: str) -> float | None:
@@ -587,6 +607,13 @@ def _merge_and_save(cached: pd.DataFrame, rows: list[dict], symbol: str,
     result = pd.concat([cached, api_df], ignore_index=True) if not cached.empty else api_df
     result = result.drop_duplicates(subset=["datetime"], keep="last")
     result = result.sort_values("datetime").reset_index(drop=True)
+
+    # The background refresher polls on a timer, so outside market hours the
+    # API often returns nothing new.  Skip the Parquet rewrite when the merged
+    # frame is identical to what is already on disk, avoiding constant churn.
+    if not cached.empty and result.equals(cached):
+        return result
+
     save_candle_cache(result, symbol, timeframe)
     return result
 

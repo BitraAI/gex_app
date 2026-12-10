@@ -39,7 +39,7 @@ _SWEEP_GAP = 10.0             # max gap between prints in one sweep cluster
 _SWEEP_MIN_PRINTS = 3         # prints required in a cluster to call a sweep
 _BLOCK_MIN_PREMIUM = 100_000  # single-print $ premium to call a block
 
-TICKER_HISTORY_FILE = os.path.join(os.path.dirname(__file__), "../ticker_history.json")
+TICKER_LIST_FILE = os.path.join(os.path.dirname(__file__), "../ticker_list.json")
 
 
 # flow.py imports this module at import time, so import flow lazily to avoid a
@@ -55,12 +55,12 @@ def _flow_analytics_cache() -> dict:
     return getattr(_flow_module, "_ticker_analytics_cache", {})
 
 
-def _load_ticker_history() -> list[str]:
-    return load_json(TICKER_HISTORY_FILE, [])
+def _load_ticker_list() -> list[str]:
+    return load_json(TICKER_LIST_FILE, [])
 
 
-def _save_ticker_history(history: list[str]) -> None:
-    save_json(TICKER_HISTORY_FILE, history)
+def _save_ticker_list(tickers: list[str]) -> None:
+    save_json(TICKER_LIST_FILE, tickers)
 
 
 def _make_option_symbol(root: str, yymmdd: str, call_put: str, strike: float) -> str:
@@ -153,12 +153,12 @@ def _normalize_display_symbol(symbol: str) -> str:
 def _is_index_in_history(norm_symbol: str, all_tickers: list[str]) -> bool:
     """Check whether an index symbol (e.g. 'NDX') is legitimately tracked by
     the user, by consulting both the in-memory ticker list and a fresh read
-    of the ticker_history file.  This avoids phantom _ticker_flows entries
+    of the ticker_list file.  This avoids phantom _ticker_flows entries
     being auto-created for index symbols the user never added."""
     if any(_normalize_display_symbol(t) == norm_symbol for t in all_tickers):
         return True
     try:
-        _fresh = _load_ticker_history()
+        _fresh = _load_ticker_list()
     except Exception:
         _fresh = []
     return any(_normalize_display_symbol(t) == norm_symbol for t in _fresh)
@@ -240,7 +240,7 @@ class AtmOptionVolumeService:
     streaming service) instead of opening its own WebSocket connection.
 
     Subscribes to front-expiration ATM call/put for ALL tickers in
-    ticker_history.json in a SINGLE Level-One Options subscription.
+    ticker_list.json in a SINGLE Level-One Options subscription.
     Maintains per-ticker bullish/bearish flow in _ticker_flows dict.
     """
 
@@ -327,7 +327,7 @@ class AtmOptionVolumeService:
         self._sym_to_ticker: dict[str, str] = {}
 
         # Load ticker history upfront for initialization
-        self._all_tickers: list[str] = _load_ticker_history()
+        self._all_tickers: list[str] = _load_ticker_list()
         
         # Initialize tracking flows from the loaded tickers
         self._init_all_tickers("")
@@ -408,7 +408,7 @@ class AtmOptionVolumeService:
 
     def register(self, stream_client, symbol: str, expiration: str):
         """Register on a shared StreamClient and subscribe to ATM options for
-        ALL tickers in ticker_history.json in a SINGLE Level-One Options
+        ALL tickers in ticker_list.json in a SINGLE Level-One Options
         subscription."""
         self._stop_locked()
         with self._lock:
@@ -456,7 +456,7 @@ class AtmOptionVolumeService:
     def _init_all_tickers(self, primary_symbol: str):
         """Initialize _ticker_flows for all tickers in history + primary."""
         # Reload from file to pick up any new tickers added via UI
-        self._all_tickers = _load_ticker_history()
+        self._all_tickers = _load_ticker_list()
         all_symbols = list(dict.fromkeys([primary_symbol] + self._all_tickers))
         with self._lock:
             for sym in all_symbols:
@@ -1054,7 +1054,7 @@ class AtmOptionVolumeService:
 
         For index symbols the guard against phantom creation checks both the
         in-memory ``self._all_tickers`` (populated by ``register``) and the
-        live ticker_history file (so entries are created even when
+        live ticker_list file (so entries are created even when
         ``register`` has not run yet or the file was edited externally)."""
         if not spot or spot <= 0:
             return
@@ -1064,7 +1064,7 @@ class AtmOptionVolumeService:
             if ticker is None:
                 norm = _normalize_display_symbol(display_symbol)
                 # Guard: don't auto-create entries for index symbols the user
-                # hasn't added to their ticker_history.  The IndexSpotPoller
+                # hasn't added to their ticker_list.  The IndexSpotPoller
                 # calls set_ticker_spot for all index symbols (when it was
                 # always including the base set), and auto-creating here
                 # would surface phantom tickers in tracked_tickers().  If
