@@ -1,6 +1,7 @@
 import numpy as np
 import plotly.graph_objects as go
 from typing import Any, Optional
+import pandas_ta_classic as ta
 
 
 TEMPLATE = {
@@ -1220,29 +1221,23 @@ INDICATORS = {
     "Volume Profile": {},
     "VWAP": {"color": "#9400D3", "lineWidth": 2},
     "Exponential Envelopes": {"length": 50},
+    "RSI": {"period": 14, "color": "#00C853", "lineWidth": 2},
+    "Supertrend": {"length": 10, "multiplier": 3.0, "color": "#FFA500", "lineWidth": 2},
 }
 
 
 def _sma(values: list[float], period: int) -> list[float]:
-    # Sliding running sum: O(n) instead of re-summing every window (O(n·period)).
-    out: list[float] = []
-    window = 0.0
-    start = period - 1
-    for i, v in enumerate(values):
-        window += v
-        if i >= period:
-            window -= values[i - period]
-        if i >= start:
-            out.append(window / period)
-    return out
+    import pandas as pd
+    s = pd.Series(values)
+    sma_series = ta.sma(s, length=period)
+    return sma_series.dropna().tolist()
 
 
 def _ema(values: list[float], period: int) -> list[float]:
-    k = 2 / (period + 1)
-    ema = [values[period-1]]
-    for v in values[period:]:
-        ema.append(v * k + ema[-1] * (1 - k))
-    return ema
+    import pandas as pd
+    s = pd.Series(values)
+    ema_series = ta.ema(s, length=period)
+    return ema_series.dropna().tolist()
 
 
 def _weekday_exp_chart_data(by_exp: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:

@@ -1365,6 +1365,90 @@ def build_init_data(
                     "options": {"color": "#26a69a", "lineWidth": cfg.get("lineWidth", 2), "priceLineVisible": False, "lastValueVisible": False, "crosshairMarkerVisible": False},
                 })
                 continue
+            if name == "RSI":
+                period = cfg.get("period", 14)
+                if len(closes) < period:
+                    continue
+                import pandas as pd
+                import pandas_ta_classic as ta
+                s = pd.Series(closes)
+                rsi_series = ta.rsi(s, length=period)
+                rsi_vals = rsi_series.dropna().tolist()
+                offset = period - 1
+                rsi_data = [{"time": cd[i]["time"], "value": rsi_vals[i - offset]} for i in range(offset, len(cd))]
+                series_list.append({
+                    "type": "Line",
+                    "key": "rsi",
+                    "data": rsi_data,
+                    "options": {
+                        "color": cfg.get("color", "#00C853"),
+                        "lineWidth": cfg.get("lineWidth", 2),
+                        "priceScaleId": "osc",
+                        "lastValueVisible": False,
+                        "priceLineVisible": False,
+                    },
+                })
+                # Add RSI reference lines at 70 and 30
+                series_list.append({
+                    "type": "Line",
+                    "key": "rsi_overbought",
+                    "data": [{"time": cd[i]["time"], "value": 70} for i in range(offset, len(cd))],
+                    "options": {
+                        "color": "#ef5350",
+                        "lineWidth": 1,
+                        "lineStyle": 2,
+                        "priceScaleId": "osc",
+                        "lastValueVisible": False,
+                        "priceLineVisible": False,
+                    },
+                })
+                series_list.append({
+                    "type": "Line",
+                    "key": "rsi_oversold",
+                    "data": [{"time": cd[i]["time"], "value": 30} for i in range(offset, len(cd))],
+                    "options": {
+                        "color": "#26a69a",
+                        "lineWidth": 1,
+                        "lineStyle": 2,
+                        "priceScaleId": "osc",
+                        "lastValueVisible": False,
+                        "priceLineVisible": False,
+                    },
+                })
+                continue
+            if name == "Supertrend":
+                length = cfg.get("length", 10)
+                multiplier = cfg.get("multiplier", 3.0)
+                if len(highs) < length:
+                    continue
+                import pandas as pd
+                import pandas_ta_classic as ta
+                import numpy as np
+                st_df = ta.supertrend(high=pd.Series(highs), low=pd.Series(lows), close=pd.Series(closes), length=length, multiplier=multiplier)
+                st_col = st_df.columns[0]
+                dir_col = st_df.columns[1]
+                st_vals = st_df[st_col].values
+                dir_vals = st_df[dir_col].values
+                st_data = []
+                for i in range(len(cd)):
+                    v = st_vals[i]
+                    if pd.isna(v):
+                        continue
+                    d = dir_vals[i]
+                    color = cfg.get("color", "#FFA500") if d > 0 else "#ef5350"
+                    st_data.append({"time": cd[i]["time"], "value": float(v), "color": color})
+                series_list.append({
+                    "type": "Line",
+                    "key": "supertrend",
+                    "data": st_data,
+                    "options": {
+                        "color": cfg.get("color", "#FFA500"),
+                        "lineWidth": cfg.get("lineWidth", 2),
+                        "lastValueVisible": False,
+                        "priceLineVisible": False,
+                    },
+                })
+                continue
             period = cfg.get("period")
             if period is None: continue
             if len(closes) < period: continue

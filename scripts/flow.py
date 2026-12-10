@@ -907,6 +907,28 @@ def _maybe_update_kronos_on_zone() -> list[str]:
         zone_entry = in_zone and (not prev_in_zone or prev_side != side)
 
         if in_zone:
+            # Candle condition: put zone requires bullish candle, call zone requires bearish candle
+            candle_ok = False
+            try:
+                from scripts.client import load_candle_cache
+                for name in (t, t.lstrip("$"), f"${t.lstrip('$')}"):
+                    df = load_candle_cache(name, _KRONOS_ZONE_TIMEFRAME)
+                    if not df.empty and "open" in df.columns and "close" in df.columns:
+                        last_close = float(df["close"].iloc[-1])
+                        last_open = float(df["open"].iloc[-1])
+                        if in_put_zone:
+                            candle_ok = last_close > last_open
+                        elif in_call_zone:
+                            candle_ok = last_close < last_open
+                        break
+            except Exception:
+                candle_ok = False
+
+            if not candle_ok:
+                logger.info(f"[Kronos Zone] Candle condition not met for {t_upper} in {'put' if in_put_zone else 'call'} zone; skipping forecast update.")
+                _zone_state[t_upper] = {"in_zone": True, "side": side}
+                continue
+
             last = _zone_last_update.get(t_upper, 0)
             need_refresh = zone_entry or (now - last >= min_interval)
             if need_refresh:
@@ -1339,18 +1361,40 @@ def render_atm_order_flow_grid():
             rows[-1]["OI + Vol Support"] = _ticker_ana.get("oi_vol_support")
             rows[-1]["OI + Vol Resistance"] = _ticker_ana.get("oi_vol_resistance")
 
-            # Get Kronos prediction for this ticker
+            # Get Kronos prediction for this ticker with fixed settings
+            # Settings: 5m, lookback=256, pred_len=4, sample_count=1, T=1.0, top_p=0.9
             kronos_forecasts = s.get("kronos_forecasts_cache", {})
+            forecast_data = None
             if t_upper in kronos_forecasts:
                 forecast_data = kronos_forecasts[t_upper].get("forecast_df")
-                if forecast_data is not None and len(forecast_data) > 0 and "close" in forecast_data.columns:
-                    latest_close = float(forecast_data["close"].iloc[-1])
-                    latest_open = float(forecast_data["close"].iloc[0]) if len(forecast_data) > 0 else None
-                    rows[-1]["Kronos Forecast"] = latest_close
-                    rows[-1]["Kronos Forecast Open"] = latest_open  # kept for legacy
-                else:
-                    rows[-1]["Kronos Forecast"] = None
-                    rows[-1]["Kronos Forecast Open"] = None
+            if forecast_data is None or len(forecast_data) == 0 or "close" not in forecast_data.columns:
+                # Compute on demand with explicit settings
+                import model.prediction as pred_mod
+                try:
+                    pred_df, _, _, _, _ = pred_mod.generate_prediction(
+                        t,
+                        "5m",
+                        256,
+                        4,
+                        temperature=1.0,
+                        top_p=0.9,
+                        sample_count=1,
+                        verbose=False,
+                        predictor=ensure_kronos_forecaster(),
+                    )
+                    if pred_df is not None and len(pred_df) > 0 and "close" in pred_df.columns:
+                        _store_kronos_forecasts({t_upper: {"forecast_df": pred_df}})
+                        forecast_data = pred_df
+                    else:
+                        forecast_data = None
+                except Exception:
+                    forecast_data = None
+
+            if forecast_data is not None and len(forecast_data) > 0 and "close" in forecast_data.columns:
+                latest_close = float(forecast_data["close"].iloc[-1])
+                latest_open = float(forecast_data["close"].iloc[0]) if len(forecast_data) > 0 else None
+                rows[-1]["Kronos Forecast"] = latest_close
+                rows[-1]["Kronos Forecast Open"] = latest_open  # kept for legacy
             else:
                 rows[-1]["Kronos Forecast"] = None
                 rows[-1]["Kronos Forecast Open"] = None
