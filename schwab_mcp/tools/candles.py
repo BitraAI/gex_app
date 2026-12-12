@@ -7,12 +7,12 @@ from schwab_mcp.core import _err, _get_client, _ok, _schwab_sem, server
 async def get_candles(symbol: str = "SPY", timeframe: str = "1m", bars: int = 30) -> str:
     """OHLCV bars from Schwab price history (with parquet cache).
 
-    symbol: e.g. SPY, NVDA. timeframe: 1m, 2m, 5m, 15m, 30m, 1h, 4h, 1d, 1w, 1M.
+    symbol: e.g. SPY, NVDA. timeframe: 1m, 2m, 5m, 15m, 30m, 1h, 4h, 1D, W.
     bars: most recent N bars to return.
     """
     try:
         from scripts.client import fetch_candles_smart
-        allowed = {"1m", "2m", "5m", "15m", "30m", "1h", "4h", "1d", "1w", "1M"}
+        allowed = {"1m", "2m", "5m", "15m", "30m", "1h", "4h", "1D", "W"}
         if timeframe not in allowed:
             return _err(f"timeframe must be one of {sorted(allowed)}")
         async with _schwab_sem:

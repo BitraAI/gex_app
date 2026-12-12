@@ -1223,6 +1223,7 @@ INDICATORS = {
     "Exponential Envelopes": {"length": 50},
     "RSI": {"period": 14, "color": "#00C853", "lineWidth": 2},
     "Supertrend": {"length": 10, "multiplier": 3.0, "color": "#FFA500", "lineWidth": 2},
+    "ADX": {"length": 14, "color": "#FFD54F", "lineWidth": 2},
 }
 
 

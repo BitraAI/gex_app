@@ -142,7 +142,7 @@ def build_greeks_lookup(raw: dict[str, Any]) -> dict[tuple[str, float, str], flo
                                  (raw.get("putExpDateMap", {}), "PUT")):
         for exp_key, strikes in exp_map.items():
             exp_date = _parse_exp_key(exp_key)
-            for strike_str, options in strikes.items():
+            for options in strikes.values():
                 for opt in options:
                     gamma = opt.get("gamma")
                     delta = opt.get("delta")

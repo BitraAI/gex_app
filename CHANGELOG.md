@@ -6,6 +6,7 @@
 - **Upside Probability** and **Volatility Amplification** metrics/columns: removed from the Order Flow grid, the candlestick header, `KronosPredictor.get_forecast_summary()`, and the documentation.
 - **Background candle refresher** (`scripts/candle_refresh_service.py`): removed; parquet caches now refresh on read in `model/prediction.py` / `model/prediction_batch.py` and on demand in the Candlesticks tab.
 - **`kronos_params` session default** and the stale `_KRONOS_UPDATE_INTERVAL` 5-minute auto-refresh: forecasts now run on demand (Order Flow button) or on the GEX-zone trigger.
+- **`1M` (monthly) timeframe**: removed from the Candlesticks selector, the shared `TIMEFRAMES` map, the MCP `get_candles` tool, and Kronos timeframe spacing.
 
 ### Added
 - **Exponential Envelopes indicator** with dynamic color coding based on trend direction - up line (cyan if rising, pink if falling), down line (green if rising, red if falling)
@@ -16,6 +17,8 @@
 - **Zone-triggered Telegram alerts**: alerts now fire only for tickers whose Kronos forecast was just refreshed by the GEX-zone trigger (`_maybe_update_kronos_on_zone()` returns them; `_maybe_send_telegram_alerts(tickers)` sends them). The previous every-refresh, all-ticker alert scan is removed.
 - **Refresh-before-read candles**: `prediction.py` / `prediction_batch.py` call `fetch_candles_smart` immediately before reading `candles/*.parquet`; `$`/non-`$` aliases resolve to the newest file.
 - **`sample_count` parameter** on `generate_prediction()` and `forecast_dataframe()`.
+- **ADX indicator** on the Candlesticks tab: 14-period Average Directional Index computed from high/low/close, rendered in the oscillator pane with a dashed 25 trend-strength threshold.
+- **Multi-timeframe Telegram signal alerts**: every 5 minutes during market hours, every ticker in `ticker_list` is evaluated on 15m ADX/RSI momentum, 4h close vs EMA 200 trend, and a 20-bar 15m breakout (`gold_trading_signal()`). BUY/SELL alerts are deduplicated per ticker and sent on a background worker thread under a separate **MTF Signal Alerts** message (`scripts/telegram_alerts.py`, `_maybe_send_mtf_telegram_alerts()` in `scripts/flow.py`).
 
 ### Changed
 - **Liquidity Flow** threshold now dynamic: `max(25, 3% of avg book depth)` instead of static 25 contracts
@@ -31,17 +34,7 @@
 - **Indicator options** in `app_candlesticks.py` - added "Andean Squeeze" and "Exponential Envelopes" to the indicator multiselect dropdown
 - **Kronos defaults**: per-ticker Kronos tab lookback 400 bars / prediction length 120 bars; batch and GEX-zone paths use 5m, 256-bar lookback, 4 bars, 1 sample.
 - **Candle cache writes**: `save_candle_cache` now writes to a temp file and atomically replaces the parquet (preserving permissions); `_merge_and_save` skips the rewrite when the merged frame is unchanged.
-- **Timeframes**: removed `233t`; the MCP `get_candles` tool now accepts `1M`.
-
-### Changed
-- **Liquidity Flow** threshold now dynamic: `max(25, 3% of avg book depth)` instead of static 25 contracts
-- **Absorption** now uses delta-weighted volume (same as Flow Ratio) instead of raw volume
-- **Absorption** denominator smoothed: `vol_60 / (spot_path + 0.05)` for smoother transitions
-- **GEX Formula**: Fixed to use `(spot/100)^2` instead of `spot^2` for correct scaling
-- **VEX Formula**: Fixed to use `(spot/100)^2` for spot normalization (consistent with GEX)
-- **CEX Formula**: Fixed sign convention - CALL positive, PUT negative (matches GEX/VEX)
-- **Dealer Position**: Now includes strength indicator (Strong/Moderate/Weak)
-- Updated conviction score liquidity flow threshold from 2% to 3%
+- **Timeframes**: removed `233t`; renamed `1w` to `W` and `1d` to `1D`; the MCP `get_candles` tool accepts `1m` through `W`.
 
 ### Improved
 - **Call/Put Walls**: 
@@ -86,6 +79,9 @@
 - Updated architecture documentation in README.md to include chart_component.py and its role in rendering custom indicators
 - Updated CANDLESTICS.md with comprehensive indicator descriptions and Exponential Envelopes formula
 - Updated FLOW.md to reference chart_component.py in the file reference section
+- Removed dead candle-indicator columns computed on every Candlesticks tick in `app_candlesticks.py` (the chart computes its own indicators in `chart_component.build_init_data`)
+- Removed unused `_ABSORPTION_MIN_*` constants, `_SIDE_DOC`, and unused locals/tuple-unpack names across `option_streaming_service.py`, `orders.py`, `flow.py`, `signals.py`, `calculations.py`, and `app_extras.py`
+- MTF signal scan now computes only the indicators each timeframe reads (15m: ADX/RSI, 4h/daily: EMA200), skipping the expensive ADX on the 4h/daily frames
 
 ### Added
 - **Upside Probability** column to Order Flow grid: confidence metric from Kronos forecast

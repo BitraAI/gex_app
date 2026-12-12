@@ -1416,6 +1416,57 @@ def build_init_data(
                     },
                 })
                 continue
+            if name == "ADX":
+                length = cfg.get("length", 14)
+                if len(closes) < length * 2:
+                    continue
+                import pandas as pd
+                import pandas_ta_classic as ta
+                adx_df = ta.adx(
+                    high=pd.Series(highs),
+                    low=pd.Series(lows),
+                    close=pd.Series(closes),
+                    length=length,
+                )
+                if adx_df is None or adx_df.empty:
+                    continue
+                adx_col = f"ADX_{length}"
+                if adx_col not in adx_df.columns:
+                    adx_col = adx_df.columns[0]
+                adx_vals = adx_df[adx_col].to_numpy()
+                adx_data = [
+                    {"time": cd[i]["time"], "value": float(adx_vals[i])}
+                    for i in range(len(cd))
+                    if not pd.isna(adx_vals[i])
+                ]
+                if adx_data:
+                    series_list.append({
+                        "type": "Line",
+                        "key": "adx",
+                        "data": adx_data,
+                        "options": {
+                            "color": cfg.get("color", "#FFD54F"),
+                            "lineWidth": cfg.get("lineWidth", 2),
+                            "priceScaleId": "osc",
+                            "lastValueVisible": False,
+                            "priceLineVisible": False,
+                        },
+                    })
+                    # 25 is the common ADX trend-strength threshold.
+                    series_list.append({
+                        "type": "Line",
+                        "key": "adx_threshold",
+                        "data": [{"time": p["time"], "value": 25} for p in adx_data],
+                        "options": {
+                            "color": "#808080",
+                            "lineWidth": 1,
+                            "lineStyle": 2,
+                            "priceScaleId": "osc",
+                            "lastValueVisible": False,
+                            "priceLineVisible": False,
+                        },
+                    })
+                continue
             if name == "Supertrend":
                 length = cfg.get("length", 10)
                 multiplier = cfg.get("multiplier", 3.0)
@@ -1423,7 +1474,6 @@ def build_init_data(
                     continue
                 import pandas as pd
                 import pandas_ta_classic as ta
-                import numpy as np
                 st_df = ta.supertrend(high=pd.Series(highs), low=pd.Series(lows), close=pd.Series(closes), length=length, multiplier=multiplier)
                 st_col = st_df.columns[0]
                 dir_col = st_df.columns[1]

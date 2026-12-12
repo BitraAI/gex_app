@@ -112,7 +112,7 @@ length and `pred_len`.
 
 **Timestamps:** numeric `datetime` is treated as epoch **milliseconds** and
 converted to `US/Eastern`; the prediction frequency is inferred from the bar
-spacing (5m/1m/1d all work). `x_timestamp` / `y_timestamp` must be a
+spacing (5m/1m/1D all work). `x_timestamp` / `y_timestamp` must be a
 `pandas.Series` or `DatetimeIndex` (only `minute, hour, weekday, day, month`
 are used).
 

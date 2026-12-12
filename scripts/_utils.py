@@ -13,6 +13,37 @@ import pandas as pd
 
 logger = logging.getLogger(__name__)
 
+# Market-hours helpers run on every fragment tick, so keep the timezone and
+# holiday tables module-level instead of rebuilding them on each call.
+_NY_TZ = ZoneInfo("America/New_York")
+# Fixed-date holidays (the existing approximations; kept as-is).
+_MARKET_HOLIDAYS = frozenset({
+    (1, 1),    # New Year's Day
+    (1, 15),   # MLK Day (3rd Mon in Jan - approximated)
+    (2, 19),   # Presidents Day (3rd Mon in Feb - approximated)
+    (5, 27),   # Memorial Day (Last Mon in May - approximated)
+    (6, 19),   # Juneteenth
+    (7, 4),    # Independence Day
+    (9, 2),    # Labor Day (1st Mon in Sep - approximated)
+    (10, 14),  # Columbus Day (2nd Mon in Oct - approximated)
+    (11, 11),  # Veterans Day
+    (11, 28),  # Thanksgiving (4th Thu in Nov - approximated)
+    (12, 25),  # Christmas
+})
+# Weekday holidays observed on the following Monday.
+_OBSERVED_MONDAY_HOLIDAYS = frozenset({
+    (1, 16),   # MLK observed
+    (2, 20),   # Presidents observed
+    (5, 28),   # Memorial observed
+    (9, 3),    # Labor observed
+    (10, 15),  # Columbus observed
+    (11, 29),  # Thanksgiving observed
+    (12, 26),  # Christmas observed
+    (12, 31),  # New Year observed
+    (1, 2),    # New Year observed
+    (7, 5),    # July 4 observed
+})
+
 
 def extract_quote_last(quote: dict | None, *, prefer_mark: bool = False) -> float | None:
     """Pull the usable "last" price out of a Schwab quote payload.
@@ -91,55 +122,18 @@ def infer_trade_direction(price: float, bid: float | None, ask: float | None,
 def is_market_open() -> bool:
     """Return True if US regular equity trading hours are currently open
     (09:30-16:00 ET, Mon-Fri, excluding major holidays)."""
-    _ny = ZoneInfo("America/New_York")
-    now = datetime.now(_ny)
+    now = datetime.now(_NY_TZ)
     if now.weekday() >= 5:  # Sat/Sun
         return False
-    # Check for US major holidays (fixed dates and observed dates)
-    holidays = [
-        (1, 1),    # New Year's Day
-        (1, 15),   # MLK Day (3rd Mon in Jan - approximated)
-        (2, 19),   # Presidents Day (3rd Mon in Feb - approximated)
-        (5, 27),   # Memorial Day (Last Mon in May - approximated)
-        (6, 19),   # Juneteenth
-        (7, 4),    # Independence Day
-        (9, 2),    # Labor Day (1st Mon in Sep - approximated)
-        (10, 14),  # Columbus Day (2nd Mon in Oct - approximated)
-        (11, 11),  # Veterans Day
-        (11, 28),  # Thanksgiving (4th Thu in Nov - approximated)
-        (12, 25),  # Christmas
-    ]
-    if (now.month, now.day) in holidays:
+    month_day = (now.month, now.day)
+    if month_day in _MARKET_HOLIDAYS:
         return False
-    # Check for observed holidays (when holiday falls on weekend)
-    if now.month == 1 and now.day == 16 and now.weekday() == 0:  # MLK observed
-        return False
-    if now.month == 2 and now.day == 20 and now.weekday() == 0:  # Presidents observed
-        return False
-    if now.month == 5 and now.day == 28 and now.weekday() == 0:  # Memorial observed
-        return False
-    if now.month == 9 and now.day == 3 and now.weekday() == 0:  # Labor observed
-        return False
-    if now.month == 10 and now.day == 15 and now.weekday() == 0:  # Columbus observed
-        return False
-    if now.month == 11 and now.day == 29 and now.weekday() == 0:  # Thanksgiving observed
-        return False
-    if now.month == 12 and now.day == 26 and now.weekday() == 0:  # Christmas observed
-        return False
-    if now.month == 12 and now.day == 31 and now.weekday() == 0:  # NY observed
-        return False
-    if now.month == 1 and now.day == 2 and now.weekday() == 0:  # NY observed
-        return False
-    if now.month == 7 and now.day == 5 and now.weekday() == 0:  # July 4 observed
-        return False
-    if now.month == 9 and now.day == 3 and now.weekday() == 0:  # Labor observed
+    if now.weekday() == 0 and month_day in _OBSERVED_MONDAY_HOLIDAYS:
         return False
     # Check if time is within trading hours (09:30-16:00 ET)
     hour = now.hour
     minute = now.minute
-    if hour < 9 or (hour == 9 and minute < 30) or hour >= 16:
-        return False
-    return True
+    return not (hour < 9 or (hour == 9 and minute < 30) or hour >= 16)
 
 
 def to_json(resp: Any) -> Any:
@@ -235,7 +229,7 @@ def format_expiration(exp: str | None) -> str:
 def floor_dataframe_timestamps(
     df: pd.DataFrame,
     col: str = "datetime",
-    timeframe: str = "1d",
+    timeframe: str = "1D",
     tf_minutes: int | None = None,
 ) -> pd.DataFrame:
     """Floor a DataFrame's timestamp column to the chart's timeframe boundary.

@@ -1,6 +1,11 @@
 # Telegram Alerts — GammaEx
 
-The app pushes push-notification-style alerts to a Telegram chat for two strictly-defined GEX Wall BUY conditions. Configuration, generation, and sending are handled by `scripts/telegram_alerts.py`; the send hook fires from the Order Flow fragment **only after the GEX-zone trigger has refreshed a ticker's Kronos forecast**.
+The app pushes push-notification-style alerts to a Telegram chat for:
+
+1. Two strictly-defined **GEX Wall BUY** conditions (CALL / PUT), evaluated only after the GEX-zone trigger has refreshed a ticker's Kronos forecast.
+2. A **multi-timeframe 15m / 1h / 4h BUY/SELL signal** evaluated for every ticker in `ticker_list`.
+
+Configuration, generation, and sending are handled by `scripts/telegram_alerts.py`; the send hook fires from the Order Flow fragment.
 
 > Nothing is sent unless `[telegram]` is configured. Without it the feature is silently disabled — no errors, no logs.
 
@@ -98,11 +103,63 @@ A wall counts as STABLE only after surviving `_WALL_STABLE_REFRESHES = 2` consec
 - Leaving the wall zone clears both timestamps (`clear_alert_timestamps()`), so a later re-entry re-alerts even though the alert scan only runs on Kronos refreshes.
 - At most **5 alerts** per refresh cycle.
 
-### Never sent
+### Never sent (GEX-wall alerts)
 
 - SELL, HOLD, WAIT, neutral, or speculative signals
 - Alerts for unstable walls or incomplete data (missing spot/walls/snapshot)
 - Any commentary — if no signal qualifies, nothing is output
+
+---
+
+## Multi-timeframe signal alerts
+
+Every **5 minutes** during regular market hours, `maybe_send_mtf_alerts()` scans
+each ticker in `ticker_list` (falling back to the `ticker_list.json` file) on a
+worker thread. It evaluates this rule set, implemented by
+`gold_trading_signal()` in `scripts/telegram_alerts.py`:
+
+```python
+# 1. Higher timeframe trend (4h)
+bullish_trend = df_4h["close"].iloc[-1] > df_4h["ema_200"].iloc[-1]
+bearish_trend = df_4h["close"].iloc[-1] < df_4h["ema_200"].iloc[-1]
+
+# 2. Momentum confirmation (15m)
+bullish_momentum = df_15m["adx"].iloc[-1] > 20 and df_15m["rsi"].iloc[-1] > 55
+bearish_momentum = df_15m["adx"].iloc[-1] > 20 and df_15m["rsi"].iloc[-1] < 45
+
+# 3. Breakout detection (prior 20 bars of the 15m series)
+breakout_high = df_15m["close"].iloc[-1] > df_15m["high"].shift(1).rolling(20).max().iloc[-1]
+breakout_low  = df_15m["close"].iloc[-1] < df_15m["low"].shift(1).rolling(20).min().iloc[-1]
+
+# 4. Signal
+if bullish_trend and bullish_momentum and breakout_high: -> "BUY"
+if bearish_trend and bearish_momentum and breakout_low:   -> "SELL"
+```
+
+Indicator columns are computed with `pandas_ta_classic` exactly like the
+Candlesticks tab: `adx` (`ta.adx(high, low, close, length=14)`), `rsi`
+(`ta.rsi(close, length=14)`) and `ema_200` (`ta.ema(close, length=200)`).
+`df_1h` is accepted by the signature but the current rule set does not use it,
+so the scanner only loads the 15m and 4h frames.
+
+Candle data comes from the shared `candles/*.parquet` cache. A stale/empty
+timeframe is refreshed with `fetch_candles_smart()` through the same path the
+Candlesticks tab uses. The `15m` / `1h` / `4h` frames follow the app's shared
+`TIMEFRAMES` schema, so the alert lines up with what the Candlesticks tab
+shows. If the 4h cache has fewer than ~200 bars, the daily EMA 200 is used as
+the higher-timeframe trend filter instead.
+
+Deduplication mirrors the GEX alerts: one alert per ticker while the same
+signal stays active. A flat signal (`None`) clears the state, so a later
+re-trigger alerts again. Signals are never combined with GEX-wall alerts —
+they are sent under a separate **MTF Signal Alerts** Telegram header.
+
+Example:
+
+```
+🟢 AAPL | MTF BUY | 250.25 | ADX 32.1 | RSI 61.2 | 4H above EMA200
+🔴 TSLA | MTF SELL | 345.50 | ADX 28.7 | RSI 38.4 | 4H below EMA200
+```
 
 ---
 
@@ -154,7 +211,14 @@ The VWAP used in the alert gates is a session-anchored 1-minute VWAP computed fr
 3. Call `generate_telegram_alerts(tickers)` → list of alert strings for just those tickers.
 4. If non-empty, `send_telegram_alerts()` POSTs to `https://api.telegram.org/bot<token>/sendMessage` (10 s timeout, `urllib`, no external dependency).
 
-Because alerts are tied to the Kronos refresh, disabling `kronos_enabled` also disables Telegram alerts. Alerts only generate while the app is running with a logged-in client and the Order Flow fragment is refreshing — they are not triggered by a scheduler or background worker.
+Because GEX-wall alerts are tied to the Kronos refresh, disabling `kronos_enabled` also disables that alert path. Alerts only generate while the app is running with a logged-in client and the Order Flow fragment is refreshing.
+
+The multi-timeframe scan is independent of Kronos. `render_flow_frag()` also calls `maybe_send_mtf_alerts()`, which:
+
+1. Returns immediately outside 09:30–16:00 ET (or when Telegram is unconfigured).
+2. Throttles to one scan every `MTF_SCAN_INTERVAL_SECS` (300 s).
+3. Spawns a daemon `mtf-signal-scan` worker and returns, so candle refresh I/O never blocks the 2 s fragment.
+4. Evaluates `gold_trading_signal()` for every tracked ticker and sends any changed BUY/SELL signals.
 
 ---
 
@@ -183,8 +247,8 @@ print(bool(config.TELEGRAM_BOT_TOKEN), bool(config.TELEGRAM_CHAT_ID))
 
 | File | Role |
 |---|---|
-| `scripts/telegram_alerts.py` | Condition evaluation, VWAP gate, dedup state, Telegram send |
-| `scripts/flow.py` | `_maybe_update_kronos_on_zone()` → `_maybe_send_telegram_alerts(tickers)` hook in `render_flow_frag()` |
+| `scripts/telegram_alerts.py` | GEX condition evaluation, multi-timeframe `gold_trading_signal()`, dedup state, Telegram send |
+| `scripts/flow.py` | `_maybe_update_kronos_on_zone()` → `_maybe_send_telegram_alerts(tickers)` and `_maybe_send_mtf_telegram_alerts()` hooks in `render_flow_frag()` |
 | `scripts/config.py` | Loads `[telegram]` bot_token/chat_id + env overrides |
 | `.streamlit/config.toml` | User configuration (`[telegram]` section) |
 | `.streamlit/config.toml.example` | Documented template for the section |

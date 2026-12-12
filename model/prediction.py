@@ -32,21 +32,13 @@ TIMEFRAME_STEPS = {
     "30m": pd.Timedelta(minutes=30),
     "1h": pd.Timedelta(hours=1),
     "4h": pd.Timedelta(hours=4),
-    "1d": pd.Timedelta(days=1),
-    "1w": pd.Timedelta(weeks=1),
+    "1D": pd.Timedelta(days=1),
+    "W": pd.Timedelta(weeks=1),
 }
-
-# Calendar offsets for timeframes that a fixed Timedelta cannot express.
-TIMEFRAME_CALENDAR_STEPS = {
-    "1M": pd.DateOffset(months=1),
-}
-
 
 def _get_timeframe(timeframe: str):
-    """Return the bar interval for a UI timeframe key (e.g. '5m', '1d')."""
+    """Return the bar interval for a UI timeframe key (e.g. '5m', '1D')."""
     step = TIMEFRAME_STEPS.get(timeframe)
-    if step is None:
-        step = TIMEFRAME_CALENDAR_STEPS.get(timeframe)
     if step is None:
         raise ValueError(f"Unsupported timeframe: {timeframe!r}")
     return step
@@ -55,13 +47,9 @@ def _get_timeframe(timeframe: str):
 def _future_timestamps(last_timestamp, pred_len: int, timeframe: str):
     """Build future bar timestamps spaced at the selected timeframe's interval."""
     step = _get_timeframe(timeframe)
-    if isinstance(step, pd.Timedelta):
-        # Fixed intervals: build the whole index in C. ``date_range`` keeps the
-        # start's tz. Wrap in a Series because the predictor uses ``.dt``.
-        return pd.Series(pd.date_range(start=last_timestamp + step, periods=pred_len, freq=step))
-    # Calendar offsets (e.g. '1M') must stay anchored to the original timestamp;
-    # ``date_range`` would instead snap to month-end and change the spacing.
-    return pd.Series([last_timestamp + step * (i + 1) for i in range(pred_len)])
+    # Build the whole index in C. ``date_range`` keeps the start's tz. Wrap in a
+    # Series because the predictor uses ``.dt``.
+    return pd.Series(pd.date_range(start=last_timestamp + step, periods=pred_len, freq=step))
 
 
 def forecast_dataframe(df, timeframe, lookback, pred_len, predictor, sample_count=1, temperature=1.0, top_p=0.9, verbose=False):
@@ -89,7 +77,7 @@ def forecast_dataframe(df, timeframe, lookback, pred_len, predictor, sample_coun
     # Slice rows first, then select columns: only the lookback window is copied
     # instead of every row, and unrelated cache columns (e.g. ``symbol``) are
     # never materialized. 
-    x_df = df[['open', 'high', 'low', 'close','volume']].iloc[-lookback:]
+    x_df = df[['open', 'high', 'low', 'close','volume']].iloc[-lookback:].reset_index(drop=True)
 
     # Convert the epoch-ms timestamps once and reuse the last historical bar as
     # the anchor for the future timestamps (previously converted twice).
@@ -283,7 +271,7 @@ def generate_prediction(ticker, timeframe, lookback=400, pred_len=120, temperatu
 
     Args:
         ticker (str): Ticker symbol (e.g., 'SPY', 'AAPL', 'TSLA')
-        timeframe (str): Chart timeframe (e.g. '1m', '5m', '1h', '1d'); selects
+        timeframe (str): Chart timeframe (e.g. '1m', '5m', '1h', '1D'); selects
             both the parquet file and the spacing of the predicted bars.
         lookback (int): Number of historical periods to use (default: 400)
         pred_len (int): Number of predictions to generate (default: 120)

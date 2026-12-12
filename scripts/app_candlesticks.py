@@ -9,7 +9,6 @@ import logging
 
 import pandas as pd
 import streamlit as st
-import pandas_ta_classic as ta
 
 from scripts import client as client_mod
 from scripts._constants import STREAM_SYMBOL_MAP, INDEX_SYMBOLS
@@ -29,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 TIMEFRAMES = {
     "1m": "1min", "2m": "2min", "5m": "5min", "15m": "15min",
-    "30m": "30min", "1h": "1h", "4h": "4h", "1d": "1D", "1w": "1W", "1M": "1ME",
+    "30m": "30min", "1h": "1h", "4h": "4h", "1D": "1D", "W": "1W",
 }
 
 
@@ -41,7 +40,6 @@ def render_candlesticks_frag():
         return
 
     # Title row: tab title on the left, Support/Resistance levels in center, Net Flow and Flow Ratio on the right.
-    atm_svc = s.get("atm_option_service")
     _sym = s.get("symbol", "SPY").upper().lstrip("$")
 
     # Get analytics from cache to extract Support/Resistance values
@@ -100,7 +98,7 @@ def render_candlesticks_frag():
                 s["candle_timeframe"] = timeframe
 
         with row2:
-            indicator_options = ["SMA 20", "SMA 50", "EMA 20", "EMA 50", "EMA 200", "RSI", "Supertrend", "Volume Profile", "VWAP", "Half Trend", "Volume", "Andean Squeeze", "Exponential Envelopes"]
+            indicator_options = ["SMA 20", "SMA 50", "EMA 20", "EMA 50", "EMA 200", "RSI", "Supertrend", "ADX", "Volume Profile", "VWAP", "Half Trend", "Volume", "Andean Squeeze", "Exponential Envelopes"]
             selected_indicators = st.multiselect(
                 "Indicators",
                 indicator_options,
@@ -170,9 +168,9 @@ def render_candlesticks_frag():
             chart_df = chart_df.drop_duplicates(subset=["datetime"], keep="last")
             chart_label = f"Historical {timeframe}"
         else:
-            historical_df = s.candle_dataframes.get(f"{symbol}|1d")
+            historical_df = s.candle_dataframes.get(f"{symbol}|1D")
             if historical_df is None or historical_df.empty:
-                historical_df = load_candle_cache(symbol, "1d")
+                historical_df = load_candle_cache(symbol, "1D")
             if not historical_df.empty:
                 recent = historical_df.tail(512).dropna(subset=["open", "high", "low", "close"])
                 chart_df = recent[["datetime", "open", "high", "low", "close", "volume"]].copy()
@@ -404,35 +402,9 @@ def render_candlesticks_frag():
         # chart_component.render_chart converts it to UNIX-seconds time keys for
         # lightweight-charts (with the proper EST offset).
         chart_df = chart_df.drop_duplicates(subset=["datetime"], keep="last").sort_values("datetime").reset_index(drop=True)
-        # Compute EMA/SMA/RSI/VWAP/Supertrend indicators using pandas_ta_classic for candlesticks chart
-        if not chart_df.empty and "close" in chart_df.columns:
-            chart_df["ema_20"]  = ta.ema(chart_df["close"], length=20)
-            chart_df["ema_50"]  = ta.ema(chart_df["close"], length=50)
-            chart_df["ema_200"] = ta.ema(chart_df["close"], length=200)
-            chart_df["sma_20"]  = ta.sma(chart_df["close"], length=20)
-            chart_df["sma_50"]  = ta.sma(chart_df["close"], length=50)
-            chart_df["rsi"]    = ta.rsi(chart_df["close"], length=14)
-            if all(col in chart_df.columns for col in ["high","low","close","volume"]):
-                # pandas_ta_classic's vwap() requires a DatetimeIndex so it can anchor
-                # per session. chart_df["datetime"] is UTC epoch-ms, so build an
-                # exchange-local index and assign the result back positionally.
-                _vwap_idx = pd.DatetimeIndex(
-                    pd.to_datetime(chart_df["datetime"], unit="ms", utc=True)
-                ).tz_convert("America/New_York")
-                _vwap = ta.vwap(
-                    high=chart_df["high"].set_axis(_vwap_idx),
-                    low=chart_df["low"].set_axis(_vwap_idx),
-                    close=chart_df["close"].set_axis(_vwap_idx),
-                    volume=chart_df["volume"].set_axis(_vwap_idx),
-                )
-                if _vwap is not None:
-                    chart_df["vwap"] = _vwap.to_numpy()
-            if all(col in chart_df.columns for col in ["high","low","close"]):
-                supertrend_df = ta.supertrend(high=chart_df["high"], low=chart_df["low"], close=chart_df["close"], length=10, multiplier=3.0)
-                # pandas_ta_classic supertrend returns columns like SUPERT_10_3.0 and SUPERTd_10_3.0
-                if supertrend_df is not None and not supertrend_df.empty:
-                    chart_df["supertrend"] = supertrend_df.iloc[:,0]
-                    chart_df["supertrend_direction"] = supertrend_df.iloc[:,1]
+        # Indicators are computed server-side by chart_component.build_init_data()
+        # from the candle payload. The former chart_df indicator columns were
+        # never sent to the chart, so they were dead work on every 2 s tick.
         s.candlestick_data = chart_df
         s.candlestick_label = chart_label
 

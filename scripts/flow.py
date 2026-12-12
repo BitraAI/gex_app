@@ -1279,13 +1279,10 @@ def render_atm_order_flow_grid():
                                             # Determine prediction direction
                                             if close_val > open_val:
                                                 direction = "Bullish 🟢"
-                                                color = "color: #28a745; font-weight: bold;"
                                             elif close_val < open_val:
                                                 direction = "Bearish 🔴"
-                                                color = "color: #dc3545; font-weight: bold;"
                                             else:
                                                 direction = "Neutral ⚪"
-                                                color = "color: #6c757d; font-weight: bold;"
 
                                             change_pct = ((close_val - open_val) / open_val * 100) if open_val != 0 else 0
                                             results_data.append({
@@ -1588,8 +1585,13 @@ def render_flow_frag():
     zone_refreshed = _maybe_update_kronos_on_zone()
 
     # Only alert for tickers whose Kronos forecast was just updated by the
-    # zone trigger — this is the sole Telegram alert path.
+    # zone trigger — this is the sole GEX-wall Telegram alert path.
     _maybe_send_telegram_alerts(zone_refreshed)
+
+    # Multi-timeframe (15m / 1h / 4h) BUY/SELL signal scan for every ticker
+    # in ticker_list.  Throttled to once every 5 minutes and run on a worker
+    # thread so candle refreshes never block this 2 s fragment.
+    _maybe_send_mtf_telegram_alerts()
 
 
 def _maybe_send_telegram_alerts(tickers: list[str] | None = None) -> None:
@@ -1616,3 +1618,27 @@ def _maybe_send_telegram_alerts(tickers: list[str] | None = None) -> None:
     except ImportError:
         # telegram_alerts not available, silently skip
         pass
+
+
+def _maybe_send_mtf_telegram_alerts() -> None:
+    """Dispatch the multi-timeframe signal scan for the tracked tickers.
+
+    ``telegram_alerts.maybe_send_mtf_alerts`` owns the throttling and the
+    worker thread; this wrapper only checks that Telegram is configured and
+    snapshots the current ticker list / client.
+    """
+    try:
+        from scripts import config
+        if not (config.TELEGRAM_BOT_TOKEN and config.TELEGRAM_CHAT_ID):
+            return
+
+        from scripts import telegram_alerts
+
+        telegram_alerts.maybe_send_mtf_alerts(
+            tickers=list(st.session_state.get("ticker_list", [])),
+            client=st.session_state.get("client"),
+        )
+    except ImportError:
+        pass
+    except Exception:
+        logger.exception("MTF Telegram alert dispatch failed")

@@ -306,9 +306,8 @@ TIMEFRAMES = {
     "30m": {"label": "30m", "minutes": 30,   "freq": "EVERY_THIRTY_MINUTES","ftype": "MINUTE", "ptype": "DAY",  "period": 10},
     "1h":  {"label": "1h",  "minutes": 60,   "freq": "EVERY_FIFTEEN_MINUTES","ftype": "MINUTE", "ptype": "DAY",  "period": 10},
     "4h":  {"label": "4h",  "minutes": 240,  "freq": "EVERY_THIRTY_MINUTES","ftype": "MINUTE", "ptype": "DAY",  "period": 10},
-    "1d":  {"label": "1d",  "minutes": None, "freq": None,                  "ftype": "DAILY",  "ptype": "YEAR", "period": 1},
-    "1w":  {"label": "1w",  "minutes": None, "freq": None,                  "ftype": "WEEKLY", "ptype": "YEAR", "period": 5},
-    "1M": {"label": "1M", "minutes": None, "freq": None,                "ftype": "MONTHLY","ptype": "YEAR", "period": 10},
+    "1D":  {"label": "1D",  "minutes": None, "freq": None,                  "ftype": "DAILY",  "ptype": "YEAR", "period": 1},
+    "W":   {"label": "W",   "minutes": None, "freq": None,                  "ftype": "WEEKLY", "ptype": "YEAR", "period": 5},
 }
 
 
@@ -478,13 +477,13 @@ async def compute_iv_rank(client: AsyncClient, symbol: str) -> float | None:
     Uses the cached daily candles, falling back to a REST fetch of the last
     year of daily history when the cache is empty or too short.  Returns
     ``None`` when not enough data is available."""
-    df = load_candle_cache(symbol, "1d")
+    df = load_candle_cache(symbol, "1D")
     if df.empty or len(df) < 2:
         try:
             raw_ph = await fetch_price_history_daily(client, symbol, years=1)
             if raw_ph:
                 df = pd.DataFrame(raw_ph)
-                save_candle_cache(df, symbol, "1d")
+                save_candle_cache(df, symbol, "1D")
         except Exception:
             return None
     if df.empty or len(df) < 2:

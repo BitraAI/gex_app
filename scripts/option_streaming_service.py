@@ -20,17 +20,6 @@ logger = logging.getLogger(__name__)
 # fresh in the Order Flow grid.
 _WALL_REFRESH_MIN_INTERVAL = 30.0
 
-# Order-absorption thresholds (price-impact absorption, contracts per $1):
-#   absorption = delta(cumulative ATM option volume over 60s) /
-#                max(spot path length over 60s, _ABSORPTION_MIN_SPOT_MOVE)
-# The denominator is the spot PATH LENGTH (sum of |delta| per sample), not
-# the net 2-point displacement: a tape that whipsaws ±$2 and closes flat has
-# travelled a lot and must not read as "pinned".  Only a price that stays
-# put — a genuine pin — produces a high ratio.
-# Below _ABSORPTION_MIN_VOL contracts the ratio is not meaningful (None).
-_ABSORPTION_MIN_VOL = 20
-_ABSORPTION_MIN_SPOT_MOVE = 0.05  # $ floor so a pinned price can't yield inf
-
 # Unusual Trades print tracker: print_history length cap and the read-time
 # window/gap parameters used by get_unusual_prints for sweep detection.
 _PRINT_HISTORY_MAX = 200      # prints kept per ticker (oldest dropped)
@@ -557,7 +546,7 @@ class AtmOptionVolumeService:
                     continue
                 # print_history is appended only under self._lock; the list()
                 # snapshot below is just for iteration safety.
-                for ts, trade_sym, opt_type, price, size, direction in list(ph):
+                for ts, trade_sym, _opt_type, price, size, direction in list(ph):
                     if ts < cutoff:
                         continue
                     o_type, o_strike, ey, em, ed = _parse_stream_option_symbol(trade_sym)
@@ -658,7 +647,7 @@ class AtmOptionVolumeService:
             if ph:
                 now = _time_mod.time()
                 cutoff = now - 60
-                for ts, trade_sym, opt_type, price, size, direction in list(ph):
+                for ts, _trade_sym, _opt_type, price, size, _direction in list(ph):
                     if ts < cutoff:
                         continue
                     premium = price * size * 100

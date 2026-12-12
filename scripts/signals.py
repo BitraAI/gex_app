@@ -477,7 +477,7 @@ def generate_recommendations(
         for s in scored:
             key = (s["type"], s["strike"])
             groups.setdefault(key, []).append(s)
-        for (typ, sk), opts in groups.items():
+        for (typ, _sk), opts in groups.items():
             opts_sorted = sorted(opts, key=lambda s: s["expiration"])
             if len(opts_sorted) >= 2:
                 front, back = opts_sorted[0], opts_sorted[-1]

@@ -92,10 +92,15 @@ zone clears the state so the next entry triggers immediately. Results are
 stored in `kronos_forecasts_cache` under both the raw (`$SPX`) and normalized
 (`SPX`) keys. The trigger is skipped when `kronos_enabled` is off.
 
-This trigger is also the **only** Telegram alert path: after a ticker's
-forecast is refreshed, `_maybe_send_telegram_alerts(tickers)` evaluates the BUY
-CALL/PUT conditions for that ticker and sends at most one alert per zone stay
-(see `TELEGRAM.md`). There is no separate all-ticker alert scan.
+This trigger is the GEX-wall Telegram alert path: after a ticker's forecast is
+refreshed, `_maybe_send_telegram_alerts(tickers)` evaluates the BUY CALL/PUT
+conditions for that ticker and sends at most one alert per zone stay (see
+`TELEGRAM.md`).
+
+A second, independent alert path runs `_maybe_send_mtf_telegram_alerts()` on the
+same fragment. It is throttled to one background scan every 5 minutes and
+evaluates the 15m/1h/4h `gold_trading_signal()` for every ticker in
+`ticker_list`; it does not depend on Kronos or GEX walls (see `TELEGRAM.md`).
 
 ## Refresh cadence
 
@@ -108,6 +113,7 @@ CALL/PUT conditions for that ticker and sends at most one alert per zone stay
 | Full analytics recompute | Every 300 s (`_WALL_FULL_RECOMPUTE_INTERVAL`). |
 | Kronos forecast (all tickers) | On demand via **🔄 All Kronos Forecasts** (`prediction_batch.run_batch()`); no periodic timer. |
 | Kronos forecast (zone) | When spot enters a stable call/put wall range: immediately on entry, then every `_KRONOS_ZONE_MIN_INTERVAL` (60 s) while it stays inside. Only that ticker is re-forecast. |
+| MTF Telegram signal scan | Background worker launched at most once every 300 s (`MTF_SCAN_INTERVAL_SECS`) for every ticker in `ticker_list`; candle refreshes happen off the UI thread. |
 | Dead-feed watchdog | If no option tick arrives for 60 s while the market is open, the feed is marked stale and reconnection is forced (`FLOW_WATCHDOG_STALE_SECONDS`). |
 
 `update_flow_cache()` runs each tick to keep `flow_cache` and spot data

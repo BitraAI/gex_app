@@ -19,7 +19,6 @@ import json
 
 from schwab_mcp.core import _err, _get_client, _ok, _schwab_sem, server
 
-_SIDE_DOC = "BUY | SELL"
 _TYPE_MAP = {"MARKET": "MARKET", "LIMIT": "LIMIT"}
 _DURATION_MAP = {"DAY": "DAY", "GTC": "GOOD_TILL_CANCEL"}
 
@@ -219,8 +218,8 @@ async def _place(side: str, symbol: str, quantity: int, order_type: str,
             return _err(f"place_order rejected: HTTP {r.status_code}: "
                         f"{(getattr(r, 'text', '') or '')[:400]}")
         order_id = _order_id_from(r)
-        status_code, acc = (await _order_by_id(c, acct_hash, order_id)
-                            if order_id else (None, {}))
+        _, acc = (await _order_by_id(c, acct_hash, order_id)
+                  if order_id else (None, {}))
         return _ok({
             "action": f"{side}_PLACED",
             "account": acct_masked,
@@ -311,7 +310,7 @@ async def cancel_order(order_id: str, account_last4: str | None = None,
         if r.status_code not in (200, 201, 204):
             return _err(f"cancel_order rejected: HTTP {r.status_code}: "
                         f"{(getattr(r, 'text', '') or '')[:300]}")
-        status_code, acc = await _order_by_id(c, acct_hash, order_id)
+        _, acc = await _order_by_id(c, acct_hash, order_id)
         return _ok({
             "action": "CANCELED", "account": acct_masked,
             "order_id": order_id, "http_status": r.status_code,
@@ -395,8 +394,8 @@ async def replace_order(order_id: str, quantity: int | None = None,
             return _err(f"replace_order rejected: HTTP {r.status_code}: "
                         f"{(getattr(r, 'text', '') or '')[:400]}")
         new_id = _order_id_from(r)
-        status_code, acc_new = (await _order_by_id(c, acct_hash, new_id)
-                                if new_id else (None, {}))
+        _, acc_new = (await _order_by_id(c, acct_hash, new_id)
+                      if new_id else (None, {}))
         return _ok({
             "action": f"REPLACED_{side}", "account": acct_masked,
             "old_order_id": order_id, "new_order_id": new_id,

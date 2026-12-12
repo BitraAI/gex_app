@@ -18,8 +18,8 @@ the whole app — equity `StreamingService` and the ATM option
 
 ## Controls
 
-- **Timeframe** (`st.selectbox`): `1m, 2m, 5m, 15m, 30m, 1h, 4h, 1d, 1w, 1M`.
-- **Indicators** (`st.multiselect`, default `Andean Squeeze`, `Exponential Envelopes`, `VWAP`): `SMA 20`, `SMA 50`, `EMA 20`, `EMA 50`, `EMA 200`, `Volume Profile`, `VWAP`, `Half Trend`, `Volume`, `Andean Squeeze`, `Exponential Envelopes`.
+- **Timeframe** (`st.selectbox`): `1m, 2m, 5m, 15m, 30m, 1h, 4h, 1D, W`.
+- **Indicators** (`st.multiselect`, default `Andean Squeeze`, `Exponential Envelopes`, `VWAP`): `SMA 20`, `SMA 50`, `EMA 20`, `EMA 50`, `EMA 200`, `RSI`, `Supertrend`, `ADX`, `Volume Profile`, `VWAP`, `Half Trend`, `Volume`, `Andean Squeeze`, `Exponential Envelopes`.
 
 The Kronos sampling controls (lookback, prediction length, temperature,
 top-p) and the **🔄 Kronos Forecast** button/results live on the separate
@@ -35,6 +35,7 @@ Timeframe here is still what the Kronos tab forecasts against.
 | **Volume Profile** | Visual representation of volume traded at each price level (VPVR) - shows point of control (POC), value area, and day range |
 | **VWAP** | Volume-Weighted Average Price - benchmark for average trading price, anchored at 09:30 ET session open |
 | **Half Trend** | Trend detection indicator that adapts to market volatility and momentum |
+| **ADX** | Average Directional Index (14-period) - measures trend strength; values above 25 indicate a trending market |
 | **Volume** | OHLCV candlesticks with buy/sell volume split - shows aggregated trading pressure |
 | **Andean Squeeze** | Momentum indicator combining Andean Oscillator with Squeeze detection - identifies volatility expansion opportunities |
 | **Exponential Envelopes** | Volatility-based envelope indicator (up/dn lines with dynamic colors) - **up line**: cyan if rising, pink if falling; **dn line**: green if rising, red if falling |
@@ -98,7 +99,7 @@ load_candle_cache (parquet)                    ▼
   see a half-written parquet. When the API returns no new bars, the rewrite is
   skipped entirely.
 - Chart uses the last 500 bars (`tail(500)`), de-duplicated by `datetime`.
-- If the chosen timeframe has no cache, it falls back to the `1d` cache so the
+- If the chosen timeframe has no cache, it falls back to the `1D` cache so the
   chart still renders.
 
 ### Live streaming merge
@@ -173,6 +174,13 @@ The indicator helps identify trend strength and potential reversal points throug
 ### Andean Squeeze
 
 A momentum indicator combining the Andean Oscillator with Squeeze detection to identify volatility expansion opportunities.
+
+### ADX
+
+Average Directional Index computed with `pandas_ta_classic.adx` from the bar
+high/low/close (14-period). It renders as a line in the oscillator pane on a
+0-100 scale, with a dashed reference line at 25 marking the conventional
+trend-strength threshold.
 
 ## Notes / limitations
 

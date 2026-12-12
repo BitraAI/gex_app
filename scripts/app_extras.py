@@ -202,9 +202,9 @@ def _run_uw_scan(
     min_premium: float,
     max_dte: int,
     otm_only: bool,
-) -> tuple[pd.DataFrame, list[dict], bool]:
-    """Scan every *tickers* chain for unusual blocks and return
-    ``(results_df, new_rows, first_scan)``.
+) -> pd.DataFrame:
+    """Scan every *tickers* chain for unusual blocks and return the
+    ``results_df``.
 
     - Chains are fetched concurrently (capped) and cached per symbol for
       ``_UW_CHAIN_CACHE_TTL`` seconds, so tweaking filters inside the TTL
@@ -217,12 +217,10 @@ def _run_uw_scan(
       (fresh positioning trades like a roll rather than an outright bet).
     - ``Earnings`` marks rows whose expiration window includes the
       symbol's next earnings date.
-    - ``first_scan`` is True when this scan established the session
-      baseline (no NEW flags yet).
     """
     s = st.session_state
     if not init_client():
-        return pd.DataFrame(), [], False
+        return pd.DataFrame()
     client = s.client
 
     # Daily reset: session volume and flagged-set baselines are per day.
@@ -339,7 +337,6 @@ def _run_uw_scan(
         earnings = _uw_earnings_flags({e["Ticker"] for e in elig})
 
     rows = []
-    new_rows = []
     for row in elig:
         key = row["key"]
         flags = []
@@ -352,7 +349,6 @@ def _run_uw_scan(
 
         if not first_scan and key not in prev_flagged:
             flags.append("NEW")
-            new_rows.append(row)
         if counts[(row["Ticker"], row["Type"], row["Strike"])] > 1:
             flags.append("ROLL?")
         ed = earnings.get(row["Ticker"])
@@ -372,7 +368,7 @@ def _run_uw_scan(
         df = pd.DataFrame(rows).sort_values("Premium", ascending=False).reset_index(drop=True)
     else:
         df = pd.DataFrame()
-    return df, new_rows, first_scan
+    return df
 
 
 def render_unusual_trades():
@@ -460,7 +456,7 @@ def render_unusual_trades():
     if should_scan:
         s["_uw_last_scan_time"] = time.time()
         with st.spinner(f"Scanning {len(tickers)} ticker(s)..."):
-            df, new_rows, first_scan = _run_uw_scan(
+            df = _run_uw_scan(
                 tickers,
                 min_vol=int(min_vol),
                 min_ratio=float(min_ratio),

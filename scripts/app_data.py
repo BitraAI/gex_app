@@ -406,10 +406,10 @@ def prefetch_daily_candles(symbol: str):
     """
     from scripts.client import fetch_price_history_daily, save_candle_cache
     
-    key = f"{symbol}|1d"
-    if not _candles_need_refresh(symbol, "1d") and st.session_state.candle_dataframes.get(key) is not None:
+    key = f"{symbol}|1D"
+    if not _candles_need_refresh(symbol, "1D") and st.session_state.candle_dataframes.get(key) is not None:
         return
-    df = load_candle_cache(symbol, "1d")
+    df = load_candle_cache(symbol, "1D")
     # Refresh from API when the cache is stale OR empty — `_candles_need_refresh`
     # above has already confirmed we need a refresh, so we fetch unconditionally
     # and merge the fresh API bars into whatever the cache already had.
@@ -424,7 +424,7 @@ def prefetch_daily_candles(symbol: str):
                 df = merged
             else:
                 df = api_df
-            save_candle_cache(df, symbol, "1d")
+            save_candle_cache(df, symbol, "1D")
     except Exception:
         # Fall back to whatever cache we already loaded — keep going so the
         # caller still gets to render the chart with stale data.
