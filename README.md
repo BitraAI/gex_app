@@ -319,7 +319,7 @@ The app opens on a Robinhood-style landing page (promo bar, sticky **Log in** na
 
 **GEX Formula (Gamma Exposure):**
 ```
-GEX = Gamma × Open Interest × 100 × (S/100)²
+GEX = Gamma × Open Interest × 100 × S² × 0.01
 ```
 
 Where:
@@ -327,7 +327,7 @@ Where:
 - **Open Interest** — Number of open contracts
 - **100** — Contract multiplier (100 shares per contract)
 - **S** — Current spot price of the underlying
-- **GEX** — Represents delta change per 1% spot move, with correct normalization using `(S/100)²` instead of `S² × 0.01`
+- **GEX** — Represents delta change per 1% spot move, normalized as `100 × S² × 0.01`
 
 **Raw vs Delta-Weighted Flow Metrics:**
 Both raw and delta-weighted metrics are available to distinguish contract count trends from exposure-weighted flow:
@@ -336,7 +336,7 @@ Both raw and delta-weighted metrics are available to distinguish contract count 
 
 **VEX Formula (Vanna Exposure):**
 ```
-VEX = Vega × Open Interest × 100 × (S/100)² × 0.01
+VEX = Vega × Open Interest × 100 × S × 0.01
 ```
 
 Where:
@@ -344,13 +344,12 @@ Where:
 - **Open Interest** — Number of open contracts
 - **100** — Contract multiplier
 - **S** — Current spot price
-- **(S/100)²** — Spot price squared normalization (consistent with GEX)
 - **0.01** — 1% IV scaling factor (VEX represents delta change per 1% IV move)
 - VEX measures vanna exposure — how dealer delta changes as implied volatility moves
 
 **CEX Formula (Charm Exposure):**
 ```
-CEX = (N'(d₁) × (2(r-q)T - 2·d₁·σ√T - 1) / (2T² × 365)) × Open Interest × 100 × S × 0.01
+CEX = (N'(d₁) × (2(r-q)T - 2·d₁·σ√T - 1) / (2T² × 365)) × Open Interest × 100 × S
 ```
 
 Where:

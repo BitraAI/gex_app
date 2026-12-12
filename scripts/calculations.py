@@ -32,16 +32,15 @@ def calculate_gex(
 ) -> float:
     """Calculate Gamma Exposure in USD.
     
-    Formula: gamma * oi * 100 * (spot/100)^2
+    Formula: gamma * oi * 100 * spot^2 * 0.01
     This converts the option's gamma to delta change per $1 move, then
     multiplies by open interest and the spot price squared to get the
     total dollar exposure dealers have to cover.
     
-    The (spot/100)^2 factor accounts for the fact that for index options
-    like SPX, a $1 move is 1% of a $100 base, and gamma scales with the
+    The spot^2 * 0.01 factor accounts for the scaling of gamma with the
     underlying price squared.
     """
-    return gamma * open_interest * 100 * (spot / 100) ** 2
+    return gamma * open_interest * 100 * spot ** 2 * 0.01
 
 
 # Pre-parsed expiration dates ("YYYY-MM-DD" -> datetime); parse is per-option
@@ -68,7 +67,7 @@ def calculate_cex(
     npd1 = np.exp(-d1 ** 2 / 2) / np.sqrt(2 * np.pi)
     charm_yearly = npd1 * (2 * (r - q) * T - 2 * d1 * sigma * np.sqrt(T) - 1) / (2 * T ** 2)
     charm_daily = charm_yearly / 365.0
-    cex = charm_daily * open_interest * 100 * spot * 0.01
+    cex = charm_daily * open_interest * 100 * spot
     # Sign convention: CALL positive (dealers buy hedging), PUT negative (dealers sell hedging)
     # Same as GEX/VEX. Charm is typically negative for ATM options (delta decays toward 0),
     # so we negate for CALL to make it positive.
@@ -301,8 +300,8 @@ def _extract_option_fields(
 
         gex = calculate_gex(gamma, oi, spot) if oi > 0 and spot > 0 else 0.0
         # VEX: Vega sensitivity - delta change per 1% IV move
-        # Normalized with (S/100)^2 for consistency with GEX
-        vex = (vega * oi * 100 * (spot / 100) ** 2 * 0.01) if oi > 0 and spot > 0 and (vega or 0) > 0 else 0.0
+        # Formula: vega * oi * 100 * spot * 0.01
+        vex = (vega * oi * 100 * spot * 0.01) if oi > 0 and spot > 0 and (vega or 0) > 0 else 0.0
         cex = calculate_cex(iv, strike, spot, max(days_to_exp, 1), oi, option_type, r, q) if oi > 0 and spot > 0 else 0.0
 
         if option_type == "PUT":

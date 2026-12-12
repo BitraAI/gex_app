@@ -677,19 +677,19 @@ def create_dealer_gamma_curve(
     if mode == "gex":
         y_vals = cumulative_gex.tolist()
         line_color = "#636efa"
-        trace_name = "Gamma Exposure"
+        trace_name = "Gamma Exposure"  # Delta changes with spot price
         yaxis_title = "Net GEX ($)"
         zero_label = "Zero<br>Gamma"
     elif mode == "vex":
         y_vals = cumulative_vex.tolist()
         line_color = "#00cc96"
-        trace_name = "Vanna Exposure"
+        trace_name = "Vanna Exposure"  # Delta changes with implied volatility
         yaxis_title = "Net VEX ($)"
         zero_label = "Zero<br>Vanna"
     else:
         y_vals = cumulative_cex.tolist()
         line_color = "#ff7f0e"
-        trace_name = "Charm Exposure"
+        trace_name = "Charm Exposure" # Delta changes with time decay
         yaxis_title = "Net CEX ($)"
         zero_label = "Zero<br>Charm"
 
