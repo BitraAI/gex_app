@@ -3,9 +3,7 @@
 The controls (lookback, prediction length, temperature, top-p) and the
 ``🔄 Kronos Forecast`` button live here rather than in the Candlesticks tab;
 the resulting forecast table and summary are rendered on the same tab.  The
-button forecasts the selected ticker with these per-ticker settings;
-``scripts/flow.py``'s **🔄 All Kronos Forecasts** button instead calls
-``model.prediction_batch.run_batch()`` with its hard-coded 5m batch settings.
+button forecasts the selected ticker with these per-ticker settings.
 """
 import logging
 
@@ -13,7 +11,7 @@ import pandas as pd
 import streamlit as st
 
 from scripts.client import load_candle_cache
-from scripts.flow import ensure_kronos_forecaster
+from scripts.walls import ensure_kronos_forecaster
 
 logger = logging.getLogger(__name__)
 

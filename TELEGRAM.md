@@ -6,7 +6,7 @@ The app pushes push-notification-style alerts to a Telegram chat for a
 `ticker_list`.
 
 Configuration, generation, and sending are handled by
-`scripts/telegram_alerts.py`; the send hook fires from the Order Flow
+`scripts/telegram_alerts.py`; the send hook fires from the Walls
 fragment.
 
 > Nothing is sent unless `[telegram]` is configured. Without it the feature is silently disabled — no errors, no logs.
@@ -74,7 +74,8 @@ print(telegram_alerts.send_mtf_alerts(['TEST | pipeline check']))
 Every **5 minutes** during regular market hours, `maybe_send_mtf_alerts()` scans
 each ticker in `ticker_list` (falling back to the `ticker_list.json` file) on a
 worker thread. It evaluates this rule set, implemented by
-`gold_trading_signal()` in `scripts/telegram_alerts.py`:
+`gold_trading_signal()` in `scripts/walls.py` (shared with the Walls grid's
+`gold_trading_signal` column):
 
 ```python
 def gold_trading_signal(df_15m, df_1h, df_4h):
@@ -99,12 +100,15 @@ def gold_trading_signal(df_15m, df_1h, df_4h):
 Indicator columns are computed with `pandas_ta_classic` exactly like the
 Candlesticks tab.
 
-Constants in `scripts/telegram_alerts.py`:
+Signal constants in `scripts/walls.py`:
 
-* `MTF_SCAN_INTERVAL_SECS = 300` — scan every 5 minutes
 * `MTF_ADX_LENGTH = 14`, `MTF_RSI_LENGTH = 14`, `MTF_EMA_LENGTH = 200`
 * `MTF_BREAKOUT_BARS = 20`
 * ADX threshold > 20, RSI bullish > 55, RSI bearish < 45
+
+Scan cadence in `scripts/telegram_alerts.py`:
+
+* `MTF_SCAN_INTERVAL_SECS = 300` — scan every 5 minutes
 
 `adx` = `ta.adx(high, low, close, length=MTF_ADX_LENGTH)`, `rsi` = `ta.rsi(close, length=MTF_RSI_LENGTH)` and `ema_200` = `ta.ema(close, length=MTF_EMA_LENGTH)`.
 
@@ -164,14 +168,14 @@ Header: `<b>MTF Signal Alerts</b>`
 
 ## Runtime integration
 
-`render_flow_frag()` (`scripts/flow.py`, runs every 2 s while the Order Flow tab is open) calls `_maybe_send_mtf_telegram_alerts()`, which delegates to `telegram_alerts.maybe_send_mtf_alerts(tickers, client, atm_svc)`:
+`render_flow_frag()` (`scripts/walls.py`, runs every 2 s while the Walls tab is open) calls `_maybe_send_mtf_telegram_alerts()`, which delegates to `telegram_alerts.maybe_send_mtf_alerts(tickers, client, atm_svc)`:
 
 1. Returns immediately outside 09:30–16:00 ET (or when Telegram is unconfigured).
 2. Throttles to one scan every `MTF_SCAN_INTERVAL_SECS` (300 s) and skips if a scan thread is already running.
 3. Spawns a daemon `mtf-signal-scan` worker and returns, so candle refresh I/O never blocks the 2 s fragment.
 4. Evaluates `gold_trading_signal()` for every tracked ticker and sends any changed BUY/SELL signals under the `MTF Signal Alerts` header.
 
-The scan is independent of Kronos. `render_flow_frag()` also calls `_maybe_update_kronos_on_zone()` to auto-refresh Kronos forecasts for tickers inside a stable GEX wall zone, but that path no longer sends Telegram alerts.
+The scan is independent of Kronos.
 
 ---
 
@@ -201,8 +205,8 @@ print(bool(config.TELEGRAM_BOT_TOKEN), bool(config.TELEGRAM_CHAT_ID))
 
 | File | Role |
 |---|---|
-| `scripts/telegram_alerts.py` | Multi-timeframe `gold_trading_signal()`, dedup state, shifted-strike pricing, Telegram send |
-| `scripts/flow.py` | `_maybe_send_mtf_telegram_alerts()` hook in `render_flow_frag()`; independent `_maybe_update_kronos_on_zone()` auto-refresh |
+| `scripts/telegram_alerts.py` | MTF alert scanning/orchestration (`maybe_send_mtf_alerts`), dedup state, shifted-strike pricing, Telegram send |
+| `scripts/walls.py` | Shared `gold_trading_signal()` / signal frame loading, Walls `gold_trading_signal` column, `_maybe_send_mtf_telegram_alerts()` hook in `render_flow_frag()` |
 | `scripts/config.py` | Loads `[telegram]` bot_token/chat_id + env overrides |
 | `.streamlit/config.toml` | User configuration (`[telegram]` section) |
 | `.streamlit/config.toml.example` | Documented template for the section |

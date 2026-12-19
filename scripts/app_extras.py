@@ -13,7 +13,7 @@ import streamlit as st
 
 from scripts.calculations import parse_option_chain, build_greeks_lookup
 from scripts.client import fetch_option_chain
-from scripts.flow import _ensure_async_loop, run_async, ensure_atm_streaming
+from scripts.walls import _ensure_async_loop, run_async, ensure_atm_streaming
 from scripts._utils import is_market_open
 from scripts._constants import STREAM_SYMBOL_MAP
 from scripts.option_streaming_service import _normalize_display_symbol

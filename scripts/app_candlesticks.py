@@ -15,7 +15,7 @@ from scripts._constants import STREAM_SYMBOL_MAP, INDEX_SYMBOLS
 from scripts._utils import floor_dataframe_timestamps, compute_current_bucket
 from scripts.client import load_candle_cache
 from scripts.chart_component import render_chart, render_chart_host
-from scripts.flow import (
+from scripts.walls import (
     _ticker_analytics_cache,
     ensure_atm_streaming,
     maybe_refresh_ticker_walls,

@@ -212,31 +212,22 @@ model = Kronos.from_pretrained("model/kronos_model")
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `kronos_enabled` | `True` | Master switch for the Order Flow refresh button and GEX-zone trigger |
 | `kronos_forecaster` | built on first use | Shared `KronosPredictor` |
-| `kronos_forecasts_cache` | `{}` | `ticker → {"forecast_df", "forecast_summary"}` |
 | `kronos_result_{symbol}` | — | Latest Kronos-tab result (selected ticker) |
-| `_kronos_zone_state` / `_kronos_zone_last_update` | `{}` | Per-ticker zone entry state and throttle timestamps |
 
 ### Update flow
 
-1. One `KronosPredictor` is created and stored in `kronos_forecaster` (device
-   via `_kronos_device()`).
-2. `_update_kronos_forecast()` delegates to
-   `model.prediction_batch.run_batch()`, the same path the
-   **🔄 All Kronos Forecasts** button uses. It refreshes each
-   ticker's `candles/{TICKER}_5m.parquet` from Schwab, requires
-   **≥ 256 rows**, and feeds the last **256** bars as one batch.
-3. `run_batch()` returns `{"forecast_df", "forecast_summary"}` per ticker,
-   which `_update_kronos_forecast()` stores in `kronos_forecasts_cache`.
-4. The **🔄 All Kronos Forecasts** button re-runs the batch; there is
-   no separate timer. When spot enters a stable call/put wall range, the
-   affected ticker is refreshed through `generate_prediction()` with
-   `5m`, `lookback=256`, `pred_len=4`, `sample_count=1`, `T=1.0`,
-   `top_p=0.9` (see `_maybe_update_kronos_on_zone()` in `scripts/flow.py`).
-5. UI: the **Kronos** tab (`scripts/app_kronos.py`) renders the per-ticker
-   sliders and forecast table; the Order Flow tab's **Kronos Forecast** column
-   reads `kronos_forecasts_cache`.
+1. `ensure_kronos_forecaster()` creates one `KronosPredictor` and stores it in
+   `kronos_forecaster` (device via `_kronos_device()`).
+2. The **Kronos** tab renders the sliders and forecast table. It invokes
+   `model.prediction.generate_prediction()` with the selected ticker's
+   settings; the parquet is refreshed from Schwab before reading.
+3. `model.prediction_batch.run_batch()` remains available as a CLI batch tool.
+   It refreshes each tracked ticker's 5m parquet from Schwab, requires
+   **≥ 256 rows**, feeds the last **256** bars as one batch, and returns
+   `{"forecast_df", "forecast_summary"}` per ticker.
+4. The Order Flow grid no longer has a Kronos column, auto-zone refresh, or
+   manual **🔄 All Kronos Forecasts** button.
 
 `forecast_summary` carries `change_pct`, `current_close`, `predicted_close`,
 `timeframe`, `lookback`, `pred_len`, `sample_count`, `temperature`, `top_p`.
@@ -268,7 +259,7 @@ model = Kronos.from_pretrained("model/kronos_model")
 | Batch length error | All `df_list` histories and `pred_len` must match. |
 | Out of memory | Reduce `max_context`, `sample_count`, or `pred_len`. |
 | Slow first call | First load reads ~391 MB of weights; reuse the cached predictor. |
-| Stale forecasts | Click **🔄 All Kronos Forecasts** (Order Flow) or **🔄 Kronos Forecast** (Kronos tab); every forecast path refreshes the parquet from Schwab first. |
+| Stale forecasts | Click **🔄 Kronos Forecast** (Kronos tab) or run `python model/prediction_batch.py` for a batch; every forecast path refreshes the parquet from Schwab first. |
 
 ---
 
@@ -277,7 +268,7 @@ model = Kronos.from_pretrained("model/kronos_model")
 1. Create **one** `KronosPredictor` and keep it in session state; never reload
    per Streamlit rerun.
 2. Feed raw OHLCV — normalization is handled internally.
-3. Use 5-minute bars: the batch/zone path requires ≥ 256 rows (256-bar
+3. Use 5-minute bars: the batch path requires ≥ 256 rows (256-bar
    context); the Kronos tab defaults to a 400-bar lookback.
 4. Prefer GPU when available; CPU works for portability.
 5. Treat forecasts as samples from Kronos: raise `sample_count` to average
@@ -296,7 +287,7 @@ model = Kronos.from_pretrained("model/kronos_model")
 - `model/module.py` — quantizer + transformer building blocks
 - `model/__init__.py` — exports and `model_dict`
 - `model/prediction.py`, `model/prediction_batch.py` — runnable examples
-- `scripts/flow.py` — forecast cache, Order Flow column, GEX-zone trigger
+- `scripts/flow.py` — Order Flow grid/signal logic and `ensure_kronos_forecaster()` used by the Kronos tab
 - `scripts/app_kronos.py` — Kronos tab controls and forecast table
 - `scripts/client.py` — candle cache read/write + `fetch_candles_smart`
 

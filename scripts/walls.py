@@ -12,6 +12,8 @@ import random
 import threading
 import time as _time_mod
 import streamlit as st
+import pandas as pd
+import pandas_ta_classic as ta
 from collections import deque
 from scripts._constants import (STREAM_SYMBOL_MAP, INDEX_QUOTE_MAP, TICKER_RETRY_COUNT,
                         FLOW_WATCHDOG_STALE_SECONDS,
@@ -78,31 +80,28 @@ _WALL_RECOMPUTE_MIN_INTERVAL = 30.0    # sec — hard floor between wall refresh
 _WALL_RECOMPUTE_MAX_INTERVAL = 180.0   # sec — freshness floor in quiet markets
 _WALL_FULL_RECOMPUTE_INTERVAL = 300.0  # sec — full analytics refresh
 
-# GEX-zone auto-forecast settings.  When spot trades into a stable call/put
-# wall range, that ticker's Kronos Forecast column is recomputed through
-# model.prediction.generate_prediction with these values (the batch defaults).
-_KRONOS_ZONE_TIMEFRAME = "5m"
-_KRONOS_ZONE_LOOKBACK = 256
-_KRONOS_ZONE_PRED_LEN = 4
-_KRONOS_ZONE_SAMPLE_COUNT = 1
-_KRONOS_ZONE_TEMPERATURE = 1.0
-_KRONOS_ZONE_TOP_P = 0.9
-_KRONOS_ZONE_MIN_INTERVAL = 60.0       # sec — throttle between zone refreshes
+# Multi-timeframe (15m / 4h) gold signal shared by the Order Flow grid
+# column and Telegram MTF alerts.  The rule set uses 15m momentum (ADX + RSI),
+# 4h trend (close vs EMA 200) and a 20-bar 15m breakout; df_1h is accepted for
+# signature compatibility but not used.
+MTF_LOAD_TIMEFRAMES = ("15m", "4h")
+# Only compute the indicators each timeframe's rule actually reads: ADX is
+# the most expensive pandas_ta call, so the 4h/daily frames skip it and the
+# 15m frame skips EMA(200).
+MTF_FRAME_INDICATORS = {
+    "15m": ("rsi", "adx"),
+    "4h": ("ema_200",),
+    "1D": ("ema_200",),
+}
+MTF_ADX_LENGTH = 14
+MTF_RSI_LENGTH = 14
+MTF_EMA_LENGTH = 200
+MTF_BREAKOUT_BARS = 20
 
-# Initialize session state with default values (will be overridden by app_views.py checkbox)
-if "kronos_enabled" not in st.session_state:
-    st.session_state["kronos_enabled"] = True
+# Throttle for the Order Flow grid's per-ticker gold signal cache (seconds).
+_GOLD_SIGNAL_REFRESH_SECS = 60.0
+_gold_signal_cache: dict[str, tuple[float, str | None]] = {}
 
-# Initialize session state for Kronos parameters based on selected ticker
-current_ticker = st.session_state.get("symbol", "SPY")
-lookback_key = f"kronos_lookback_{current_ticker}"
-pred_len_key = f"kronos_predlen_{current_ticker}"
-
-if lookback_key not in st.session_state:
-    st.session_state[lookback_key] = 400
-
-if pred_len_key not in st.session_state:
-    st.session_state[pred_len_key] = 120
 
 def _kronos_device() -> str:
     """Preferred torch device for Kronos inference (GPU when present)."""
@@ -165,6 +164,234 @@ def run_async(coro):
     loop = _ensure_async_loop()
     fut = asyncio.run_coroutine_threadsafe(coro, loop)
     return fut.result()
+
+
+# ---------------------------------------------------------------------------
+# Multi-timeframe (15m / 4h) gold signal
+# ---------------------------------------------------------------------------
+
+def _prepare_signal_frame(
+    df: pd.DataFrame | None,
+    indicators: tuple[str, ...] = ("ema_200", "rsi", "adx"),
+) -> pd.DataFrame:
+    """Add the indicator columns required by :func:`gold_trading_signal`.
+
+    Columns are named exactly like the Candlesticks tab
+    (``ema_200``, ``rsi``, ``adx``) so the Order Flow grid and Telegram alerts
+    use the same formulas as the chart.  *indicators* limits the computation
+    to the columns a caller actually reads.
+    """
+    if df is None or df.empty or "close" not in df.columns:
+        return pd.DataFrame()
+
+    out = df
+    if "datetime" in out.columns:
+        out = out.sort_values("datetime")
+    # reset_index(drop=True) already returns a new frame, so the source cache
+    # frame is never mutated.
+    out = out.reset_index(drop=True)
+    for col in ("open", "high", "low", "close", "volume"):
+        if col in out.columns:
+            out[col] = pd.to_numeric(out[col], errors="coerce")
+
+    close = out["close"]
+    if "ema_200" in indicators:
+        out["ema_200"] = ta.ema(close, length=MTF_EMA_LENGTH)
+    if "rsi" in indicators:
+        out["rsi"] = ta.rsi(close, length=MTF_RSI_LENGTH)
+
+    if "adx" in indicators and all(col in out.columns for col in ("high", "low", "close")):
+        adx_df = ta.adx(
+            high=out["high"],
+            low=out["low"],
+            close=out["close"],
+            length=MTF_ADX_LENGTH,
+        )
+        if adx_df is not None and not adx_df.empty:
+            adx_col = f"ADX_{MTF_ADX_LENGTH}"
+            if adx_col not in adx_df.columns:
+                adx_col = adx_df.columns[0]
+            out["adx"] = adx_df[adx_col].to_numpy()
+
+    return out
+
+
+def gold_trading_signal(
+    df_15m: pd.DataFrame,
+    df_1h: pd.DataFrame,
+    df_4h: pd.DataFrame,
+) -> str | None:
+    """Multi-timeframe BUY/SELL signal.
+
+    * 4h close vs EMA 200 sets the higher-timeframe trend.
+    * 15m ADX > 20 plus RSI > 55 / < 45 confirms momentum.
+    * 15m close breaking the prior 20-bar high/low confirms entry.
+
+    Returns ``"BUY"``, ``"SELL"`` or ``None``.  ``df_1h`` is accepted for
+    signature compatibility; the current rule set does not use it.
+    """
+    try:
+        if df_15m is None or df_15m.empty or df_4h is None or df_4h.empty:
+            return None
+        if len(df_15m) < MTF_BREAKOUT_BARS + 2:
+            return None
+
+        last_15m = df_15m.iloc[-1]
+        last_4h = df_4h.iloc[-1]
+
+        adx = last_15m.get("adx")
+        rsi = last_15m.get("rsi")
+        ema_200 = last_4h.get("ema_200")
+        close_4h = last_4h.get("close")
+        if any(v is None or pd.isna(v) for v in (adx, rsi, ema_200, close_4h)):
+            return None
+
+        # 1. Higher timeframe trend
+        bullish_trend = close_4h > ema_200
+        bearish_trend = close_4h < ema_200
+
+        # 2. Momentum confirmation
+        bullish_momentum = adx > 20 and rsi > 55
+        bearish_momentum = adx > 20 and rsi < 45
+
+        # 3. Breakout detection (prior 20 bars, excluding the current one)
+        prior_high = (
+            df_15m["high"].shift(1).rolling(MTF_BREAKOUT_BARS).max().iloc[-1]
+        )
+        prior_low = (
+            df_15m["low"].shift(1).rolling(MTF_BREAKOUT_BARS).min().iloc[-1]
+        )
+        close_15m = last_15m["close"]
+        breakout_high = not pd.isna(prior_high) and close_15m > prior_high
+        breakout_low = not pd.isna(prior_low) and close_15m < prior_low
+
+        # 4. Signal generation
+        if bullish_trend and bullish_momentum and breakout_high:
+            return "BUY"
+        if bearish_trend and bearish_momentum and breakout_low:
+            return "SELL"
+        return None
+    except Exception:
+        logger.debug("gold_trading_signal evaluation failed", exc_info=True)
+        return None
+
+
+def _data_symbol(ticker: str) -> str:
+    """Symbol form used by the candle cache / Schwab price history.
+
+    Index tickers are cached under their ``$`` form (``$SPX``, ``$RUT``,
+    ``$NDX``); the display/dedup key is the normalized form (``SPX``).
+    """
+    canonical = _normalize_display_symbol(ticker)
+    try:
+        from scripts._constants import INDEX_SYMBOLS
+
+        if canonical in INDEX_SYMBOLS:
+            return f"${canonical}"
+    except Exception:
+        pass
+    return canonical
+
+
+def _load_cached_candles(symbol: str, timeframe: str) -> pd.DataFrame:
+    """Read the Parquet cache, trying the ``$``/non-``$`` alias forms."""
+    from scripts.client import load_candle_cache
+
+    df = load_candle_cache(symbol, timeframe)
+    if not df.empty:
+        return df
+    canonical = symbol.lstrip("$")
+    for alias in (canonical, f"${canonical}"):
+        if alias == symbol:
+            continue
+        df = load_candle_cache(alias, timeframe)
+        if not df.empty:
+            return df
+    return df
+
+
+def _frame_is_stale(df: pd.DataFrame | None, timeframe: str) -> bool:
+    """True when the cache's last bar is older than roughly one timeframe."""
+    if df is None or df.empty or "datetime" not in df.columns:
+        return True
+    try:
+        last_ms = int(pd.to_numeric(df["datetime"], errors="coerce").dropna().iloc[-1])
+        age = (pd.Timestamp.now(tz="UTC") - pd.Timestamp(last_ms, unit="ms", tz="UTC")).total_seconds()
+    except Exception:
+        return True
+
+    from scripts.client import TIMEFRAMES
+
+    tf_minutes = (TIMEFRAMES.get(timeframe) or {}).get("minutes")
+    if tf_minutes is None:
+        threshold = 600
+    else:
+        threshold = max(300, tf_minutes * 60)
+    return age > threshold
+
+
+def _load_signal_frame(
+    symbol: str,
+    timeframe: str,
+    client=None,
+) -> pd.DataFrame:
+    """Load + refresh one timeframe and attach the signal indicators.
+
+    Reads the shared Parquet cache first.  When the cache is stale (or
+    empty) and a live client is available, ``fetch_candles_smart`` refreshes
+    it through the same path the Candlesticks tab uses.
+    """
+    df = _load_cached_candles(symbol, timeframe)
+    if (df.empty or _frame_is_stale(df, timeframe)) and client is not None:
+        try:
+            from scripts.client import fetch_candles_smart
+
+            df = run_async(fetch_candles_smart(client, symbol, timeframe))
+        except Exception:
+            logger.exception("MTF scan: candle refresh failed for %s %s", symbol, timeframe)
+
+    frame = _prepare_signal_frame(
+        df, MTF_FRAME_INDICATORS.get(timeframe, ("ema_200", "rsi", "adx"))
+    )
+
+    # The 1h/4h frames follow the app's shared TIMEFRAMES schema (backed by
+    # Schwab 15m/30m bars), so the signal lines up with the Candlesticks tab.
+    # If a cache still has fewer than ~200 bars for EMA(200), fall back to
+    # the daily EMA(200) as the higher-timeframe trend filter. The daily
+    # cache is read lazily only when this fallback is actually needed.
+    if timeframe == "4h" and not frame.empty and pd.isna(frame["ema_200"].iloc[-1]):
+        daily_frame = _prepare_signal_frame(
+            _load_cached_candles(symbol, "1D"), MTF_FRAME_INDICATORS["1D"]
+        )
+        if not daily_frame.empty:
+            daily_ema = daily_frame["ema_200"].iloc[-1] if "ema_200" in daily_frame else None
+            if daily_ema is not None and not pd.isna(daily_ema):
+                frame["ema_200"] = float(daily_ema)
+    return frame
+
+
+def _compute_gold_signal(ticker: str, client=None) -> str | None:
+    """Evaluate :func:`gold_trading_signal` for one tracked ticker."""
+    try:
+        data_symbol = _data_symbol(ticker)
+        df_15m = _load_signal_frame(data_symbol, "15m", client)
+        df_4h = _load_signal_frame(data_symbol, "4h", client)
+        return gold_trading_signal(df_15m, pd.DataFrame(), df_4h)
+    except Exception:
+        logger.debug("gold_trading_signal failed for %s", ticker, exc_info=True)
+        return None
+
+
+def _get_gold_signal(ticker: str, client=None) -> str | None:
+    """Throttled per-ticker cache around :func:`_compute_gold_signal`."""
+    display = _normalize_display_symbol(ticker)
+    now = _time_mod.time()
+    cached = _gold_signal_cache.get(display)
+    if cached is not None and now - cached[0] < _GOLD_SIGNAL_REFRESH_SECS:
+        return cached[1]
+    signal = _compute_gold_signal(ticker, client)
+    _gold_signal_cache[display] = (now, signal)
+    return signal
 
 
 def _new_ticker_flow_record(stream_symbol: str, expiration,
@@ -708,242 +935,6 @@ def maybe_refresh_walls() -> None:
         _maybe_schedule_wall_refresh(t_upper, spot, now, include_full=True, atm_svc=atm_svc)
 
 
-def _run_kronos_batch(ticker_list: list[str]) -> dict[str, dict]:
-    """Run the shared Kronos batch with the session's already-loaded model.
-
-    ``model.prediction_batch.run_batch`` refreshes each ticker's parquet from
-    Schwab and returns entries ready for ``kronos_forecasts_cache``.  The
-    session forecaster is reused so no second copy of the model is loaded.
-    """
-    from model.prediction_batch import run_batch
-
-    return run_batch(ticker_list, predictor=ensure_kronos_forecaster(), verbose=False)
-
-
-def _store_kronos_forecasts(entries: dict[str, dict]) -> None:
-    """Merge batch results into the cache under raw and normalized names.
-
-    Consumers (Order Flow table, Telegram alerts) look tickers up by their
-    display-normalized name ("SPX"), while ticker_list may hold the
-    $-prefixed form ("$SPX").  Store both keys so the prediction is found.
-    """
-    cache = st.session_state.setdefault("kronos_forecasts_cache", {})
-    for ticker, entry in entries.items():
-        cache_key = _normalize_display_symbol(ticker)
-        cache[cache_key] = entry
-        if cache_key != ticker:
-            cache[ticker] = entry
-
-
-def _update_kronos_forecast() -> None:
-    """Refresh the Kronos forecast cache for every tracked ticker.
-
-    Delegates to :mod:`model.prediction_batch` (the same path as the
-    **🔄 All Kronos Forecasts** button), which refreshes the parquets,
-    runs one batched forecast with the batch module's 5m settings, and returns
-    ready-to-cache entries.
-    """
-    ticker_list = [ticker for ticker in st.session_state.get("ticker_list", []) if ticker]
-    if not ticker_list:
-        logger.info("[_update_kronos_forecast] No tickers tracked yet, skipping forecast update")
-        return
-
-    if not is_market_open():
-        logger.info(
-            "[_update_kronos_forecast] Outside market hours; forecasting from the latest cached bars"
-        )
-
-    try:
-        logger.info(
-            f"[_update_kronos_forecast] Forecasting {len(ticker_list)} ticker(s) via prediction_batch"
-        )
-        entries = _run_kronos_batch(ticker_list)
-    except Exception as e:
-        logger.warning(
-            "[_update_kronos_forecast] Failed to update Kronos forecasts: %s", e, exc_info=True
-        )
-        return
-
-    _store_kronos_forecasts(entries)
-    logger.info(f"[_update_kronos_forecast] ✓ Updated {len(entries)} forecast(s)")
-
-
-def _last_candle_close(ticker: str, timeframe: str) -> float | None:
-    """Latest cached close, accepting index symbols with or without ``$``."""
-    from scripts.client import load_candle_cache
-
-    canonical = ticker.lstrip("$")
-    for name in (ticker, canonical, f"${canonical}"):
-        df = load_candle_cache(name, timeframe)
-        if not df.empty and "close" in df.columns:
-            return float(df["close"].iloc[-1])
-    return None
-
-
-def _update_kronos_forecast_for_ticker(ticker: str) -> bool:
-    """Recompute one ticker's forecast through ``model.prediction``.
-
-    Used by the GEX-zone trigger: 5m bars, a 256-bar lookback, 4 predicted
-    bars, one sample, ``T=1.0`` and ``top_p=0.9``.  ``generate_prediction``
-    refreshes the parquet from Schwab before reading it.
-
-    Returns ``True`` when a forecast was produced and cached, ``False`` when
-    no usable forecast came back (so the caller can skip alerting).
-    """
-    import model.prediction as pred_mod
-
-    pred_df, _formatted, _expected, _drawdown, _volatility = pred_mod.generate_prediction(
-        ticker,
-        _KRONOS_ZONE_TIMEFRAME,
-        _KRONOS_ZONE_LOOKBACK,
-        _KRONOS_ZONE_PRED_LEN,
-        temperature=_KRONOS_ZONE_TEMPERATURE,
-        top_p=_KRONOS_ZONE_TOP_P,
-        sample_count=_KRONOS_ZONE_SAMPLE_COUNT,
-        verbose=False,
-        predictor=ensure_kronos_forecaster(),
-    )
-    if pred_df is None or len(pred_df) == 0 or "close" not in pred_df.columns:
-        logger.warning("[Kronos Zone] No forecast returned for %s", ticker)
-        return False
-
-    predicted_close = float(pred_df["close"].iloc[-1])
-    current_close = _last_candle_close(ticker, _KRONOS_ZONE_TIMEFRAME)
-    change_pct = (
-        (predicted_close - current_close) / current_close * 100.0
-        if current_close else 0.0
-    )
-    _store_kronos_forecasts({
-        ticker: {
-            "forecast_df": pred_df,
-            "forecast_summary": {
-                "change_pct": change_pct,
-                "current_close": current_close,
-                "predicted_close": predicted_close,
-                "timeframe": _KRONOS_ZONE_TIMEFRAME,
-                "lookback": _KRONOS_ZONE_LOOKBACK,
-                "pred_len": _KRONOS_ZONE_PRED_LEN,
-                "sample_count": _KRONOS_ZONE_SAMPLE_COUNT,
-                "temperature": _KRONOS_ZONE_TEMPERATURE,
-                "top_p": _KRONOS_ZONE_TOP_P,
-            },
-        }
-    })
-    logger.info(
-        "[Kronos Zone] ✓ %s forecast: %.2f -> %.2f (%+.2f%%)",
-        ticker, current_close or 0.0, predicted_close, change_pct,
-    )
-    return True
-
-
-def _maybe_update_kronos_on_zone() -> None:
-    """Refresh Kronos for tickers whose spot sits in a stable GEX wall zone."""
-    s = st.session_state
-    if not s.get("kronos_enabled", True):
-        return
-    atm_svc = s.get("atm_option_service")
-    if not atm_svc:
-        return
-
-    ticker_list = s.get("ticker_list", [])
-    if not ticker_list:
-        return
-
-    # Track last update and zone entry state
-    _zone_last_update = s.get("_kronos_zone_last_update", {})
-    _zone_state = s.get("_kronos_zone_state", {})
-    now = _time_mod.time()
-    min_interval = _KRONOS_ZONE_MIN_INTERVAL
-
-    for t in ticker_list:
-        t_upper = _normalize_display_symbol(t)
-        snap = atm_svc.get_ticker_snapshot(t_upper)
-        if not snap:
-            continue
-        spot = snap.get("spot")
-        put_wall = snap.get("put_wall")
-        call_wall = snap.get("call_wall")
-        if not spot or spot <= 0:
-            continue
-
-        spacing = get_strike_spacing(spot)
-        zone = spacing * 0.25
-
-        in_put_zone = (
-            put_wall is not None
-            and put_wall < spot < put_wall + zone
-            and _wall_is_stable(t_upper, "put")
-        )
-        in_call_zone = (
-            call_wall is not None
-            and call_wall > spot > call_wall - zone
-            and _wall_is_stable(t_upper, "call")
-        )
-
-        in_zone = in_put_zone or in_call_zone
-        side = "put" if in_put_zone else "call" if in_call_zone else None
-        wall_price = put_wall if in_put_zone else call_wall if in_call_zone else None
-
-        prev = _zone_state.get(t_upper, {"in_zone": False, "side": None})
-        prev_in_zone = prev.get("in_zone", False)
-        prev_side = prev.get("side")
-
-        zone_entry = in_zone and (not prev_in_zone or prev_side != side)
-
-        if in_zone:
-            # Candle condition: put zone requires bullish candle, call zone requires bearish candle
-            candle_ok = False
-            try:
-                from scripts.client import load_candle_cache
-                for name in (t, t.lstrip("$"), f"${t.lstrip('$')}"):
-                    df = load_candle_cache(name, _KRONOS_ZONE_TIMEFRAME)
-                    if not df.empty and "open" in df.columns and "close" in df.columns:
-                        last_close = float(df["close"].iloc[-1])
-                        last_open = float(df["open"].iloc[-1])
-                        if in_put_zone:
-                            candle_ok = last_close > last_open
-                        elif in_call_zone:
-                            candle_ok = last_close < last_open
-                        break
-            except Exception:
-                candle_ok = False
-
-            if not candle_ok:
-                logger.info(f"[Kronos Zone] Candle condition not met for {t_upper} in {'put' if in_put_zone else 'call'} zone; skipping forecast update.")
-                _zone_state[t_upper] = {"in_zone": True, "side": side}
-                continue
-
-            last = _zone_last_update.get(t_upper, 0)
-            need_refresh = zone_entry or (now - last >= min_interval)
-            if need_refresh:
-                logger.info(
-                    f"[Kronos Zone] Spot in {'put' if in_put_zone else 'call'} zone for "
-                    f"{t_upper} (spot={spot:.2f}, wall={wall_price}). Refreshing Kronos forecast "
-                    f"({_KRONOS_ZONE_TIMEFRAME}, lookback={_KRONOS_ZONE_LOOKBACK}, "
-                    f"pred_len={_KRONOS_ZONE_PRED_LEN}, sample_count={_KRONOS_ZONE_SAMPLE_COUNT}, "
-                    f"T={_KRONOS_ZONE_TEMPERATURE}, top_p={_KRONOS_ZONE_TOP_P})."
-                )
-                try:
-                    # Use the raw ticker so index caches ($SPX_5m) resolve.
-                    ok = _update_kronos_forecast_for_ticker(t)
-                    _zone_last_update[t_upper] = now
-                    if ok:
-                        logger.info(f"[Kronos Zone] Kronos forecast refreshed for {t_upper} due to zone {'entry' if zone_entry else 'update'}.")
-                except Exception as e:
-                    logger.warning(f"[Kronos Zone] Failed to refresh Kronos forecast for {t_upper}: {e}", exc_info=True)
-
-            # Update zone state
-            _zone_state[t_upper] = {"in_zone": True, "side": side}
-        else:
-            # Reset state when leaving the zone so the next entry triggers
-            # an immediate forecast refresh.
-            if prev_in_zone:
-                _zone_state[t_upper] = {"in_zone": False, "side": None}
-
-    s["_kronos_zone_last_update"] = _zone_last_update
-    s["_kronos_zone_state"] = _zone_state
-
-
 # ---------------------------------------------------------------------------
 # Periodic ticker poller
 # ---------------------------------------------------------------------------
@@ -981,9 +972,6 @@ async def _compute_walls_for_symbol(client, symbol: str) -> dict | None:
         "spot": result["spot"],
         "data": result["data"],
     }
-
-
-
 
 
 def _push_walls_to_service(display_key: str, analytics: dict, data: list[dict], atm_svc) -> None:
@@ -1215,75 +1203,6 @@ def render_atm_order_flow_grid():
 
     update_flow_cache()
 
-    # Manual refresh button for the per-ticker Kronos forecast cache
-    if st.button(
-        "🔄 All Kronos Forecasts",
-        help="Recompute Kronos forecasts for every tracked ticker",
-        key="refresh_kronos_forecast_flow",
-    ):
-        try:
-            if s.get("kronos_enabled", True):
-                _update_kronos_forecast()
-                st.success("✅ Kronos forecasts refreshed!")
-
-                # Display refresh results with bullish/bearish coloring
-                kronos_forecasts = s.get("kronos_forecasts_cache", {})
-                if kronos_forecasts:
-                    with st.container():
-                        st.markdown("### Refresh Results")
-                        results_data = []
-                        for ticker, forecast_data in kronos_forecasts.items():
-                            if forecast_data is not None and "forecast_df" in forecast_data:
-                                pred_df = forecast_data["forecast_df"]
-                                if pred_df is not None and len(pred_df) > 0:
-                                    # Get the first (open) and last (close) prediction values
-                                    open_val = pred_df.iloc[0].get("close", None)
-                                    close_val = pred_df.iloc[-1].get("close", None)
-
-                                    if open_val is not None and close_val is not None:
-                                        # Determine prediction direction
-                                        if close_val > open_val:
-                                            direction = "Bullish 🟢"
-                                        elif close_val < open_val:
-                                            direction = "Bearish 🔴"
-                                        else:
-                                            direction = "Neutral ⚪"
-
-                                        change_pct = ((close_val - open_val) / open_val * 100) if open_val != 0 else 0
-                                        results_data.append({
-                                            "Ticker": ticker,
-                                            "Open": open_val,
-                                            "Close": close_val,
-                                            "Change %": f"{change_pct:+.2f}%",
-                                            "Direction": direction
-                                        })
-
-                        if results_data:
-                            st.dataframe(
-                                pd.DataFrame(results_data),
-                                column_config={
-                                    "Direction": st.column_config.TextColumn(
-                                        "Direction",
-                                        help="Bullish (close > open) = 🟢 | Bearish (close < open) = 🔴 | Neutral = ⚪"
-                                    ),
-                                    "Change %": st.column_config.NumberColumn(
-                                        "Change %",
-                                        format="%.2f%%",
-                                        help="Percentage change from open to close prediction"
-                                    )
-                                },
-                                use_container_width=True,
-                                hide_index=True
-                            )
-                        else:
-                            st.info("No forecast data available yet.")
-            else:
-                st.warning("⚠️ Kronos forecast is disabled. Enable it in the sidebar to compute forecasts.")
-                logger.info("[Manual Refresh] Kronos disabled; skipping forecast update")
-        except Exception as e:
-            st.error(f"❌ Failed to refresh forecast: {e}")
-            logger.error(f"[Manual Refresh] Error: {e}", exc_info=True)
-
     tickers = s.get("ticker_list", [])
     rows = []
     if tickers:
@@ -1310,8 +1229,8 @@ def render_atm_order_flow_grid():
                 "Ticker": t_upper,
                 "Spot": spot,
                 "Expiration": expiration,
-                "Support": support_cell,
-                "Resistance": resistance_cell,
+                "GEX<br>Support": support_cell,
+                "GEX<br>Resistance": resistance_cell,
                 # Hidden keys (not rendered): raw GEX wall strikes for the
                 # Spot-cell zone coloring (_spot_cell_colorer).
                 "_put_wall": put_wall_val,
@@ -1322,44 +1241,7 @@ def render_atm_order_flow_grid():
             _ticker_ana = _ticker_analytics_cache.get(t_upper.split(":")[0]) or {}
             rows[-1]["OI + Vol Support"] = _ticker_ana.get("oi_vol_support")
             rows[-1]["OI + Vol Resistance"] = _ticker_ana.get("oi_vol_resistance")
-
-            # Get Kronos prediction for this ticker with fixed settings
-            # Settings: 5m, lookback=256, pred_len=4, sample_count=1, T=1.0, top_p=0.9
-            kronos_forecasts = s.get("kronos_forecasts_cache", {})
-            forecast_data = None
-            if t_upper in kronos_forecasts:
-                forecast_data = kronos_forecasts[t_upper].get("forecast_df")
-            if forecast_data is None or len(forecast_data) == 0 or "close" not in forecast_data.columns:
-                # Compute on demand with explicit settings
-                import model.prediction as pred_mod
-                try:
-                    pred_df, _, _, _, _ = pred_mod.generate_prediction(
-                        t,
-                        "5m",
-                        256,
-                        4,
-                        temperature=1.0,
-                        top_p=0.9,
-                        sample_count=1,
-                        verbose=False,
-                        predictor=ensure_kronos_forecaster(),
-                    )
-                    if pred_df is not None and len(pred_df) > 0 and "close" in pred_df.columns:
-                        _store_kronos_forecasts({t_upper: {"forecast_df": pred_df}})
-                        forecast_data = pred_df
-                    else:
-                        forecast_data = None
-                except Exception:
-                    forecast_data = None
-
-            if forecast_data is not None and len(forecast_data) > 0 and "close" in forecast_data.columns:
-                latest_close = float(forecast_data["close"].iloc[-1])
-                latest_open = float(forecast_data["close"].iloc[0])
-                rows[-1]["Kronos Forecast"] = latest_close
-                rows[-1]["Kronos Forecast Open"] = latest_open  # kept for legacy
-            else:
-                rows[-1]["Kronos Forecast"] = None
-                rows[-1]["Kronos Forecast Open"] = None
+            rows[-1]["MTF_Signal"] = _get_gold_signal(t, s.get("client"))
 
     if not rows:
         st.info("No tickers tracked yet. Add tickers on the main GammaEx page first.")
@@ -1373,9 +1255,9 @@ def render_atm_order_flow_grid():
     data_key = tuple(
         (r["Ticker"],
          r["Expiration"],
-         r["Support"], r["Resistance"],
-         r.get("Kronos Forecast"),
+         r["GEX<br>Support"], r["GEX<br>Resistance"],
          r.get("OI + Vol Support"), r.get("OI + Vol Resistance"),
+         r.get("MTF_Signal"),
          r.get("Spot"), r.get("_put_wall"), r.get("_call_wall"),
          tuple(sorted((_wall_stability.get(r["Ticker"]) or {}).items())))
         for r in rows
@@ -1396,26 +1278,6 @@ def render_atm_order_flow_grid():
     # (see render_flow_legend_and_style for the `.flow-grid` CSS).
     def _fmt_money(v):
         return f"${v:,.2f}" if v is not None else ""
-
-    def _kronos_forecast_colorer(r):
-        """Kronos Forecast column coloring based on prediction vs spot:
-        
-        - GREEN: predicted close > spot (upward movement expected)
-        - RED: predicted close <= spot (downward or flat movement expected)
-        - Default: no color applied if forecast or spot is unavailable
-        """
-        forecast = r.get("Kronos Forecast")
-        spot = r.get("Spot")
-
-        if forecast is None or spot is None:
-            return ""
-
-        # Check if predicted close > spot for bullish prediction (green)
-        if forecast > spot:
-            return "background-color:#90EE90;"  # Light green for bullish
-
-        # Predicted close <= spot for bearish/flat prediction (red)
-        return "background-color:#FFB6C1;"  # Light red for bearish
 
     def _spot_cell_colorer(r):
         """SPOT column zone coloring — fires only inside a *stable* GEX
@@ -1455,15 +1317,25 @@ def render_atm_order_flow_grid():
 
         return ""
 
+    def _gold_signal_colorer(r):
+        """Green for BUY, red for SELL, uncolored on a flat signal."""
+        signal = r.get("MTF_Signal")
+        if signal == "BUY":
+            return "background-color:#90EE90;"
+        if signal == "SELL":
+            return "background-color:#FFB6C1;"
+        return ""
+
     cols = [
         ("Ticker", "left", None, None, None, None),
         ("Spot", "right", _fmt_money, _spot_cell_colorer, None, None),
         ("Expiration", "center", lambda v: html.escape(format_expiration(v)) if v else "", None, None, None),
-        ("Support", "right", None, None, None, None),
-        ("Resistance", "right", None, None, None, None),
-        ("Kronos Forecast", "right", lambda v: f"${v:,.2f}" if v is not None else "", _kronos_forecast_colorer, None, None),
+        ("GEX<br>Support", "right", None, None, None, None),
+        ("GEX<br>Resistance", "right", None, None, None, None),
         ("OI + Vol Support", "right", lambda v: f"${v:,.2f}" if v is not None else "", None, None, None),
         ("OI + Vol Resistance", "right", lambda v: f"${v:,.2f}" if v is not None else "", None, None, None),
+        ("MTF_Signal", "center", lambda v: v or "", _gold_signal_colorer, None,
+         "Multi-timeframe BUY/SELL signal (15m ADX/RSI + breakout, 4h EMA 200)"),
     ]
 
     thead = ""
@@ -1481,10 +1353,11 @@ def render_atm_order_flow_grid():
             align = col[1]
             fmt = col[2]
             colorer = col[3] if len(col) > 3 else None
+            val = r.get(name)
             if fmt:
-                text = fmt(r[name])
+                text = fmt(val)
             else:
-                text = str(r[name]) if r[name] is not None else ""
+                text = str(val) if val is not None else ""
             style = colorer(r) if colorer else ""
             if align == "right":
                 style += " text-align:right;"
@@ -1513,7 +1386,7 @@ def render_atm_order_flow_grid():
 
 @st.fragment(run_every=2)
 def render_flow_frag():
-    """Renders the Order Flow grid with fast updates.
+    """Renders the Walls grid with fast updates.
 
     Includes a watchdog: if no option ticks arrive for 60 s while the
     market is open, the feed is assumed dead and a reconnection is forced.
@@ -1534,7 +1407,11 @@ def render_flow_frag():
             atm_svc._needs_reconnect = True
 
     ensure_atm_streaming(mapped)
-    st.subheader("Order Flow")
+    hcol1, hcol2 = st.columns([6, 4])
+    with hcol1:
+        st.subheader("Walls")
+    with hcol2:
+        st.markdown("<div style='text-align:right; color:gray; font-size:0.85em;'>Note: Open interest is updated once per trading day, so GEX Walls can be stale by afternoon</div>", unsafe_allow_html=True)
     # Market status indicator at the header row
     render_market_status()
     # CSS styles for the grid (only need to inject once)
@@ -1545,9 +1422,6 @@ def render_flow_frag():
     # Drive wall refreshes from the *streaming* spot the grid displays,
     # so the Support/Resistance lines track the live price in real time.
     maybe_refresh_walls()
-    
-    # Auto-refresh Kronos forecast when spot enters a stable GEX wall zone
-    _maybe_update_kronos_on_zone()
 
     # Multi-timeframe (15m / 4h) BUY/SELL signal scan for every ticker
     # in ticker_list.  Throttled to once every 5 minutes and run on a worker

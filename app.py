@@ -10,7 +10,7 @@ import pandas as pd
 import streamlit as st
 from scripts import landing, persistent_session
 from scripts.option_streaming_service import _load_ticker_list
-from scripts.flow import render_flow_frag
+from scripts.walls import render_flow_frag
 from scripts.charts import _get_style, _get_css
 from scripts.config import validate_config
 # Dashboard views (split out of this entrypoint; see scripts/app_*.py -- a
@@ -219,7 +219,7 @@ def render_tabs_frag():
     # Create the tabs with updated order
     tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8, tab9, tab10, tab11 = st.tabs([
         "Market Structure", "Positioning", "Volatility", "Heatmaps",
-        "Options Data", "Candlesticks", "Kronos", "Order Flow", "Trade Signals", "Unusual Trades",
+        "Options Data", "Candlesticks", "Kronos", "Walls", "Trade Signals", "Unusual Trades",
         "Live News"
     ])
     

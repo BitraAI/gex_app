@@ -27,7 +27,7 @@ from scripts.calculations import parse_option_chain, build_greeks_lookup, aggreg
 
 logger = logging.getLogger(__name__)
 from scripts.analytics import compute_analytics
-from scripts.flow import (_ensure_async_loop, _ticker_analytics_cache,
+from scripts.walls import (_ensure_async_loop, _ticker_analytics_cache,
                            _strike_inc, run_async)
 from scripts.news_service import NewsService
 from scripts.index_spot_poller import IndexSpotPoller

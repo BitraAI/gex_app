@@ -6,20 +6,20 @@
 - **GEX Wall Telegram alerts** and their supporting calculations (wall trigger conditions, shifted wall-strike marks, alert state and Kronos suffix). **MTF Signal Alerts** remain.
 - **Upside Probability** and **Volatility Amplification** metrics/columns: removed from the Order Flow grid, the candlestick header, `KronosPredictor.get_forecast_summary()`, and the documentation.
 - **Background candle refresher** (`scripts/candle_refresh_service.py`): removed; parquet caches now refresh on read in `model/prediction.py` / `model/prediction_batch.py` and on demand in the Candlesticks tab.
-- **`kronos_params` session default** and the stale `_KRONOS_UPDATE_INTERVAL` 5-minute auto-refresh: forecasts now run on demand (Order Flow button) or on the GEX-zone trigger.
+- **`kronos_params` session default** and the stale `_KRONOS_UPDATE_INTERVAL` 5-minute auto-refresh: forecasts now run on demand from the Kronos tab (or `model/prediction_batch.py` CLI).
+- **Kronos Forecast column and manual Order Flow button**: removed the Order Flow grid column, its supporting per-ticker/zone auto-forecast calculations, and the **🔄 All Kronos Forecasts** button with its batch/cache helpers (`_maybe_update_kronos_on_zone`, `_update_kronos_forecast_for_ticker`, the per-row on-demand forecast, `_update_kronos_forecast`, `_run_kronos_batch`, `_store_kronos_forecasts`) plus the Order Flow `kronos_enabled` / lookback / pred_len session defaults from `scripts/flow.py`. The Kronos tab and its own **🔄 Kronos Forecast** button remain.
 - **`1M` (monthly) timeframe**: removed from the Candlesticks selector, the shared `TIMEFRAMES` map, the MCP `get_candles` tool, and Kronos timeframe spacing.
 
 ### Added
 - **Exponential Envelopes indicator** with dynamic color coding based on trend direction - up line (cyan if rising, pink if falling), down line (green if rising, red if falling)
 - **Andean Squeeze indicator** - momentum indicator combining Andean Oscillator with Squeeze detection
 - Documentation for Exponential Envelopes and Andean Squeeze indicators in CANDLESTICS.md
-- **Kronos batch forecasting** (`model/prediction_batch.py`): `run_batch()` refreshes every tracked ticker's 5m parquet and returns `kronos_forecasts_cache` entries; the Order Flow **🔄 All Kronos Forecasts** button delegates to it.
-- **GEX-zone auto forecast**: when spot enters a stable call/put wall range, only that ticker is re-forecast through `model.prediction.generate_prediction()` with 5m, `lookback=256`, `pred_len=4`, `sample_count=1`, `T=1.0`, `top_p=0.9` (throttled to once per 60 s).
-- **Zone-triggered Kronos refresh**: forecasts refresh only for tickers whose Kronos forecast was just refreshed by the GEX-zone trigger (`_maybe_update_kronos_on_zone()`); the previous every-refresh/all-ticker alert usage is removed.
+- **Kronos batch forecasting** (`model/prediction_batch.py`): `run_batch()` refreshes every tracked ticker's 5m parquet and returns `{"forecast_df", "forecast_summary"}` entries for CLI batch forecasts (`python model/prediction_batch.py`).
+- **`gold_trading_signal` Order Flow column**: the multi-timeframe BUY/SELL signal logic (`gold_trading_signal()`, `_prepare_signal_frame()`, `_load_signal_frame()` and helpers) moved from `scripts/telegram_alerts.py` to `scripts/flow.py`; the Order Flow grid column and Telegram MTF alerts share it. BUY/SELL cells are tinted green/red and cached per ticker for 60 s.
+- **Multi-timeframe Telegram signal alerts**: every 5 minutes during market hours, every ticker in `ticker_list` is evaluated on 15m ADX/RSI momentum, 4h close vs EMA 200 trend, and a 20-bar 15m breakout (`gold_trading_signal()`). BUY/SELL alerts are deduplicated per ticker and sent on a background worker thread under a separate **MTF Signal Alerts** message (`scripts/telegram_alerts.py`, `_maybe_send_mtf_telegram_alerts()` in `scripts/flow.py`).
 - **Refresh-before-read candles**: `prediction.py` / `prediction_batch.py` call `fetch_candles_smart` immediately before reading `candles/*.parquet`; `$`/non-`$` aliases resolve to the newest file.
 - **`sample_count` parameter** on `generate_prediction()` and `forecast_dataframe()`.
 - **ADX indicator** on the Candlesticks tab: 14-period Average Directional Index computed from high/low/close, rendered in the oscillator pane with a dashed 25 trend-strength threshold.
-- **Multi-timeframe Telegram signal alerts**: every 5 minutes during market hours, every ticker in `ticker_list` is evaluated on 15m ADX/RSI momentum, 4h close vs EMA 200 trend, and a 20-bar 15m breakout (`gold_trading_signal()`). BUY/SELL alerts are deduplicated per ticker and sent on a background worker thread under a separate **MTF Signal Alerts** message (`scripts/telegram_alerts.py`, `_maybe_send_mtf_telegram_alerts()` in `scripts/flow.py`).
 
 ### Changed
 - **Liquidity Flow** threshold now dynamic: `max(25, 3% of avg book depth)` instead of static 25 contracts
@@ -33,7 +33,7 @@
 - **Exponential Envelopes formula** - updated lines 1574-1575 in `charts.py` to use `up = up1 - bear` and `dn = dn1 + bull` (element-wise list operations)
 - **Exponential Envelopes indicator colors** in `chart_component.py` - changed to cyan/pink for up line and green/red for down line based on trend direction
 - **Indicator options** in `app_candlesticks.py` - added "Andean Squeeze" and "Exponential Envelopes" to the indicator multiselect dropdown
-- **Kronos defaults**: per-ticker Kronos tab lookback 400 bars / prediction length 120 bars; batch and GEX-zone paths use 5m, 256-bar lookback, 4 bars, 1 sample.
+- **Kronos defaults**: per-ticker Kronos tab lookback 400 bars / prediction length 120 bars; batch forecasts use 5m, 256-bar lookback, 4 bars, 1 sample.
 - **Candle cache writes**: `save_candle_cache` now writes to a temp file and atomically replaces the parquet (preserving permissions); `_merge_and_save` skips the rewrite when the merged frame is unchanged.
 - **Timeframes**: removed `233t`; renamed `1w` to `W` and `1d` to `1D`; the MCP `get_candles` tool accepts `1m` through `W`.
 

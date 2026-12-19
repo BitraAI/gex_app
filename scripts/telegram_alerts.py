@@ -23,12 +23,18 @@ import urllib.error
 import urllib.request
 
 import pandas as pd
-import pandas_ta_classic as ta
 import streamlit as st
 
 from scripts._utils import extract_quote_last, is_market_open
 
 from scripts import config
+from scripts.walls import (
+    MTF_BREAKOUT_BARS,
+    MTF_LOAD_TIMEFRAMES,
+    _data_symbol,
+    _load_signal_frame,
+    gold_trading_signal,
+)
 from scripts.option_streaming_service import (
     _get_stream_symbol,
     _index_option_root,
@@ -43,25 +49,10 @@ logger = logging.getLogger("gex.telegram_alerts")
 TELEGRAM_CONFIGURED = bool(config.TELEGRAM_BOT_TOKEN and config.TELEGRAM_CHAT_ID)
 
 # --- Multi-timeframe signal alerts -----------------------------------------
-# The gold_trading_signal() logic below runs on 15m momentum (ADX + RSI),
-# 4h trend (close vs EMA 200) and a 20-bar 15m breakout.  Scans are throttled
-# and run on a worker thread so candle refreshes never block Streamlit.
-# The current rule set does not use df_1h, so only the two frames that feed
-# the signal are loaded; the 1h argument remains in the signature for future
-# rules without paying a candle-refresh cost on every scan.
-MTF_LOAD_TIMEFRAMES = ("15m", "4h")
-# Only compute the indicators each timeframe's rule actually reads: ADX is
-# the most expensive pandas_ta call, so the 4h/daily frames skip it and the
-# 15m frame skips EMA(200).
-MTF_FRAME_INDICATORS = {
-    "15m": ("rsi", "adx"),
-    "4h": ("ema_200",),
-}
+# The gold_trading_signal() logic lives in scripts.flow and is shared with the
+# Order Flow grid's gold_trading_signal column.  Scans are throttled and run
+# on a worker thread so candle refreshes never block Streamlit.
 MTF_SCAN_INTERVAL_SECS = 300  # one scan every 5 minutes
-MTF_ADX_LENGTH = 14
-MTF_RSI_LENGTH = 14
-MTF_EMA_LENGTH = 200
-MTF_BREAKOUT_BARS = 20
 
 # Dedup: last alerted signal per ticker.  A ticker re-alerts only after its
 # signal goes flat (None).
@@ -88,207 +79,6 @@ def _mtf_state_set(symbol: str, signal: str) -> None:
 def _mtf_state_clear(symbol: str) -> None:
     with _mtf_state_lock:
         _mtf_last_signal.pop(symbol, None)
-
-
-def _prepare_signal_frame(
-    df: pd.DataFrame | None,
-    indicators: tuple[str, ...] = ("ema_200", "rsi", "adx"),
-) -> pd.DataFrame:
-    """Add the indicator columns required by :func:`gold_trading_signal`.
-
-    Columns are named exactly like the Candlesticks tab
-    (``ema_200``, ``rsi``, ``adx``) so the Telegram signal and the chart use
-    the same formulas.  *indicators* limits the computation to the columns a
-    caller actually reads.
-    """
-    if df is None or df.empty or "close" not in df.columns:
-        return pd.DataFrame()
-
-    out = df
-    if "datetime" in out.columns:
-        out = out.sort_values("datetime")
-    # reset_index(drop=True) already returns a new frame, so the source cache
-    # frame is never mutated.
-    out = out.reset_index(drop=True)
-    for col in ("open", "high", "low", "close", "volume"):
-        if col in out.columns:
-            out[col] = pd.to_numeric(out[col], errors="coerce")
-
-    close = out["close"]
-    if "ema_200" in indicators:
-        out["ema_200"] = ta.ema(close, length=MTF_EMA_LENGTH)
-    if "rsi" in indicators:
-        out["rsi"] = ta.rsi(close, length=MTF_RSI_LENGTH)
-
-    if "adx" in indicators and all(col in out.columns for col in ("high", "low", "close")):
-        adx_df = ta.adx(
-            high=out["high"],
-            low=out["low"],
-            close=out["close"],
-            length=MTF_ADX_LENGTH,
-        )
-        if adx_df is not None and not adx_df.empty:
-            adx_col = f"ADX_{MTF_ADX_LENGTH}"
-            if adx_col not in adx_df.columns:
-                adx_col = adx_df.columns[0]
-            out["adx"] = adx_df[adx_col].to_numpy()
-
-    return out
-
-
-def gold_trading_signal(
-    df_15m: pd.DataFrame,
-    df_1h: pd.DataFrame,
-    df_4h: pd.DataFrame,
-) -> str | None:
-    """Multi-timeframe BUY/SELL signal (verbatim logic from the user).
-
-    * 4h close vs EMA 200 sets the higher-timeframe trend.
-    * 15m ADX > 20 plus RSI > 55 / < 45 confirms momentum.
-    * 15m close breaking the prior 20-bar high/low confirms entry.
-
-    Returns ``"BUY"``, ``"SELL"`` or ``None``.  ``df_1h`` is accepted for
-    signature compatibility; the current rule set does not use it.
-    """
-    try:
-        if df_15m is None or df_15m.empty or df_4h is None or df_4h.empty:
-            return None
-        if len(df_15m) < MTF_BREAKOUT_BARS + 2:
-            return None
-
-        last_15m = df_15m.iloc[-1]
-        last_4h = df_4h.iloc[-1]
-
-        adx = last_15m.get("adx")
-        rsi = last_15m.get("rsi")
-        ema_200 = last_4h.get("ema_200")
-        close_4h = last_4h.get("close")
-        if any(v is None or pd.isna(v) for v in (adx, rsi, ema_200, close_4h)):
-            return None
-
-        # 1. Higher timeframe trend
-        bullish_trend = close_4h > ema_200
-        bearish_trend = close_4h < ema_200
-
-        # 2. Momentum confirmation
-        bullish_momentum = adx > 20 and rsi > 55
-        bearish_momentum = adx > 20 and rsi < 45
-
-        # 3. Breakout detection (prior 20 bars, excluding the current one)
-        prior_high = (
-            df_15m["high"].shift(1).rolling(MTF_BREAKOUT_BARS).max().iloc[-1]
-        )
-        prior_low = (
-            df_15m["low"].shift(1).rolling(MTF_BREAKOUT_BARS).min().iloc[-1]
-        )
-        close_15m = last_15m["close"]
-        breakout_high = not pd.isna(prior_high) and close_15m > prior_high
-        breakout_low = not pd.isna(prior_low) and close_15m < prior_low
-
-        # 4. Signal generation
-        if bullish_trend and bullish_momentum and breakout_high:
-            return "BUY"
-        if bearish_trend and bearish_momentum and breakout_low:
-            return "SELL"
-        return None
-    except Exception:
-        logger.debug("gold_trading_signal evaluation failed", exc_info=True)
-        return None
-
-
-def _data_symbol(ticker: str) -> str:
-    """Symbol form used by the candle cache / Schwab price history.
-
-    Index tickers are cached under their ``$`` form (``$SPX``, ``$RUT``,
-    ``$NDX``); the display/dedup key is the normalized form (``SPX``).
-    """
-    canonical = _normalize_display_symbol(ticker)
-    try:
-        from scripts._constants import INDEX_SYMBOLS
-
-        if canonical in INDEX_SYMBOLS:
-            return f"${canonical}"
-    except Exception:
-        pass
-    return canonical
-
-
-def _load_cached_candles(symbol: str, timeframe: str) -> pd.DataFrame:
-    """Read the Parquet cache, trying the ``$``/non-``$`` alias forms."""
-    from scripts.client import load_candle_cache
-
-    df = load_candle_cache(symbol, timeframe)
-    if not df.empty:
-        return df
-    canonical = symbol.lstrip("$")
-    for alias in (canonical, f"${canonical}"):
-        if alias == symbol:
-            continue
-        df = load_candle_cache(alias, timeframe)
-        if not df.empty:
-            return df
-    return df
-
-
-def _frame_is_stale(df: pd.DataFrame | None, timeframe: str) -> bool:
-    """True when the cache's last bar is older than roughly one timeframe."""
-    if df is None or df.empty or "datetime" not in df.columns:
-        return True
-    try:
-        last_ms = int(pd.to_numeric(df["datetime"], errors="coerce").dropna().iloc[-1])
-        age = (pd.Timestamp.now(tz="UTC") - pd.Timestamp(last_ms, unit="ms", tz="UTC")).total_seconds()
-    except Exception:
-        return True
-
-    from scripts.client import TIMEFRAMES
-
-    tf_minutes = (TIMEFRAMES.get(timeframe) or {}).get("minutes")
-    if tf_minutes is None:
-        threshold = 600
-    else:
-        threshold = max(300, tf_minutes * 60)
-    return age > threshold
-
-
-def _load_signal_frame(
-    symbol: str,
-    timeframe: str,
-    client=None,
-) -> pd.DataFrame:
-    """Load + refresh one timeframe and attach the signal indicators.
-
-    Reads the shared Parquet cache first.  When the cache is stale (or
-    empty) and a live client is available, ``fetch_candles_smart`` refreshes
-    it through the same path the Candlesticks tab uses.
-    """
-    df = _load_cached_candles(symbol, timeframe)
-    if (df.empty or _frame_is_stale(df, timeframe)) and client is not None:
-        try:
-            from scripts.flow import run_async
-            from scripts.client import fetch_candles_smart
-
-            df = run_async(fetch_candles_smart(client, symbol, timeframe))
-        except Exception:
-            logger.exception("MTF scan: candle refresh failed for %s %s", symbol, timeframe)
-
-    frame = _prepare_signal_frame(
-        df, MTF_FRAME_INDICATORS.get(timeframe, ("ema_200", "rsi", "adx"))
-    )
-
-    # The 1h/4h frames follow the app's shared TIMEFRAMES schema (backed by
-    # Schwab 15m/30m bars), so the signal lines up with the Candlesticks tab.
-    # If a cache still has fewer than ~200 bars for EMA(200), fall back to
-    # the daily EMA(200) as the higher-timeframe trend filter. The daily
-    # cache is read lazily only when this fallback is actually needed.
-    if timeframe == "4h" and not frame.empty and pd.isna(frame["ema_200"].iloc[-1]):
-        daily_frame = _prepare_signal_frame(
-            _load_cached_candles(symbol, "1D"), MTF_FRAME_INDICATORS["1D"]
-        )
-        if not daily_frame.empty:
-            daily_ema = daily_frame["ema_200"].iloc[-1] if "ema_200" in daily_frame else None
-            if daily_ema is not None and not pd.isna(daily_ema):
-                frame["ema_200"] = float(daily_ema)
-    return frame
 
 
 def _fetch_option_mark(
@@ -326,7 +116,7 @@ def _fetch_option_mark(
             root = stream_sym
 
         occ = _make_option_symbol(root, yymmdd, option_type, strike)
-        from scripts.flow import run_async
+        from scripts.walls import run_async
         from scripts.client import fetch_quotes
 
         resp = run_async(fetch_quotes(client, [occ]))

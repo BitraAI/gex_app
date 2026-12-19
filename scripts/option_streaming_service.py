@@ -37,10 +37,10 @@ _flow_module = None
 
 
 def _flow_analytics_cache() -> dict:
-    """Return flow.py's module-level ``_ticker_analytics_cache`` (lazy import)."""
+    """Return walls.py's module-level ``_ticker_analytics_cache`` (lazy import)."""
     global _flow_module
     if _flow_module is None:
-        import scripts.flow as _flow_module
+        import scripts.walls as _flow_module
     return getattr(_flow_module, "_ticker_analytics_cache", {})
 
 

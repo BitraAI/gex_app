@@ -13,7 +13,7 @@ from scripts.calculations import aggregate_by_expiration
 from scripts.analytics import compute_analytics
 from scripts.signals import generate_recommendations, assess_market_bias, _tte_from_dtes
 from scripts.option_streaming_service import _normalize_display_symbol
-from scripts.flow import run_async
+from scripts.walls import run_async
 from scripts.app_data import _fetch_option_chain_core, _update_atm_service
 from scripts.app_tables import _get_filtered_data_for_walls
 from scripts._utils import _normalize_sel_exp

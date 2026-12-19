@@ -6,9 +6,8 @@ the candle refresh and the batch loop.  Every ticker's parquet is refreshed
 from the Schwab API right before it is read, so the batch never forecasts from
 a stale cache.
 
-The dashboard's **🔄 All Kronos Forecasts** button calls
-:func:`run_batch`, which returns entries ready for
-``st.session_state["kronos_forecasts_cache"]``.  From the repo root:
+From the repo root, run a batch forecast over every ticker in
+`ticker_list.json`:
 
     python model/prediction_batch.py
 """
@@ -128,10 +127,9 @@ def build_cache_entries(
     tickers: list[str],
     current_closes: dict[str, float] | None = None,
 ) -> dict[str, dict]:
-    """Wrap batch predictions in the shape the dashboard caches them.
+    """Wrap batch predictions in the cache-entry shape.
 
-    Each entry mirrors ``kronos_forecasts_cache[ticker]``:
-    ``{"forecast_df": DataFrame, "forecast_summary": dict}``.
+    Each entry has the shape ``{"forecast_df": DataFrame, "forecast_summary": dict}``.
 
     ``current_closes`` carries the last historical close already read by
     :func:`forecast_batch`, avoiding a second parquet read per ticker.
@@ -181,13 +179,12 @@ def run_batch(
 ) -> dict[str, dict]:
     """Refresh the caches, forecast every ticker, and return cache entries.
 
-    This is the single entry point used by both the CLI and the dashboard's
-    **All Kronos Forecasts** button.
+    The single entry point used by the CLI.
 
     Args:
         tickers: Symbols to forecast; defaults to ``ticker_list.json``.
-        predictor: Existing KronosPredictor (the dashboard reuses its session
-            model); one is loaded via ``initialize_models`` when omitted.
+        predictor: Existing KronosPredictor; one is loaded via
+            ``initialize_models`` when omitted.
         refresh: Fetch fresh bars for each ticker before reading its parquet.
         verbose: Forwarded to the refresh warnings and the predictor.
 
