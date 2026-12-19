@@ -179,9 +179,8 @@ def _new_ticker_record(stream_symbol: str, expiration: str | None,
 
     Both ``_init_all_tickers`` and the ``set_ticker_spot`` auto-create path
     use this so every entry carries the same key set.  Previously the two
-    inline copies drifted, leaving later-updated keys (extended wall
-    prices, proxy spot, last size, expiration flows) missing on
-    auto-created tickers."""
+    inline copies drifted, leaving later-updated keys (proxy spot, last
+    size, expiration flows) missing on auto-created tickers."""
     return {
         "stream_symbol": stream_symbol,
         "spot": spot,
@@ -198,12 +197,6 @@ def _new_ticker_record(stream_symbol: str, expiration: str | None,
         "put_ask": None,
         "call_mark": None,
         "put_mark": None,
-        "put_wall_call_price": None,
-        "call_wall_put_price": None,
-        "call_wall_call_price": None,
-        "put_wall_put_price": None,
-        "put_wall_plus_spacing_call_price": None,
-        "call_wall_minus_spacing_put_price": None,
         "proxy_spot": proxy_spot,
         "bullish": 0,
         "bearish": 0,
@@ -614,105 +607,6 @@ class AtmOptionVolumeService:
                 return None
             return ticker["spot"]
 
-    def get_ticker_net_flow(self, display_symbol: str) -> tuple[float, float, float, float, bool]:
-        """Calculate Net Flow and Flow Ratio from the 4 most active expirations with non-zero volume.
-        
-        Net Flow = (bullish_flow - bearish_flow) where:
-        - bullish_flow = (call_buy x contracts x 100 x delta) + (put_sell x contracts x 100 x delta)
-        - bearish_flow = (call_sell x contracts x 100 x delta) + (put_buy x contracts x 100 x delta)
-        
-        Flow Ratio = bullish_flow / (bullish_flow + bearish_flow)
-        
-        Returns (Net Flow, Flow Ratio, Rolling Bullish, Rolling Bearish, Has Institutional) tuple.
-        Rolling values are the 1-minute aggregation of raw contract counts weighted by delta.
-        Institutional trades are single prints with premium >= $100k.
-        """
-        with self._lock:
-            ticker = _find_flow_for_display(self._ticker_flows, display_symbol)
-            if ticker is None:
-                return 0.0, 0.0, 0.0, 0.0, False
-            
-            last_size = ticker.get("last_size", 0)
-            if last_size <= 0:
-                return 0.0, 0.0, 0.0, 0.0, False
-            
-            # Get expiration flows
-            ef = ticker.get("expiration_flows", [])
-            if not ef:
-                return 0.0, 0.0, 0.0, 0.0, False
-            
-            # Check for institutional trades (blocks) in print history
-            ph = ticker.get("print_history")
-            has_institutional = False
-            if ph:
-                now = _time_mod.time()
-                cutoff = now - 60
-                for ts, _trade_sym, _opt_type, price, size, _direction in list(ph):
-                    if ts < cutoff:
-                        continue
-                    premium = price * size * 100
-                    if premium >= _BLOCK_MIN_PREMIUM:
-                        has_institutional = True
-                        break
-            
-            # Sort by volume (descending) and take top 4 with non-zero volume
-            sorted_exp = sorted(ef, key=lambda x: x.get("volume", 0), reverse=True)
-            top4 = [e for e in sorted_exp if e.get("volume", 0) > 0][:4]
-            
-            if not top4:
-                return 0.0, 0.0, 0.0, 0.0, has_institutional
-            
-            # Use most recent last_size for contract_size scaling
-            contract_size = last_size * 100
-            net_flow = 0.0
-            total_bullish = 0.0
-            total_bearish = 0.0
-            rolling_bullish = 0.0
-            rolling_bearish = 0.0
-            now = _time_mod.time()
-            for exp_data in top4:
-                # Get actual deltas for calls and puts
-                cd = ticker.get("call_delta")
-                pd = ticker.get("put_delta")
-                if not isinstance(cd, (int, float)) or cd == 0:
-                    cd = 0.5
-                if not isinstance(pd, (int, float)) or pd == 0:
-                    pd = -0.5
-                
-                # Calculate flow from raw contract counts
-                call_buy = exp_data.get("call_buy", 0)
-                call_sell = exp_data.get("call_sell", 0)
-                put_buy = exp_data.get("put_buy", 0)
-                put_sell = exp_data.get("put_sell", 0)
-                
-                # Bullish flow: buying calls + selling puts
-                bullish = (call_buy * cd + put_sell * abs(pd)) * contract_size
-                # Bearish flow: selling calls + buying puts
-                bearish = (call_sell * cd + put_buy * abs(pd)) * contract_size
-                
-                net_flow += (bullish - bearish)
-                total_bullish += bullish
-                total_bearish += bearish
-                
-                # Sum rolling 1-minute flow from deque (raw counts already weighted by delta and last_size)
-                # contract_size = last_size * 100 is embedded in the deque values
-                rb = exp_data.get("bullish_raw", deque())
-                rb_total = sum(v for _, v in rb if now - _ < 60)
-                rolling_bullish += rb_total
-                
-                rb2 = exp_data.get("bearish_raw", deque())
-                rb2_total = sum(v for _, v in rb2 if now - _ < 60)
-                rolling_bearish += rb2_total
-            
-            # Calculate flow ratio: bullish / (bullish + bearish)
-            flow_ratio = total_bullish / (total_bullish + total_bearish) if (total_bullish + total_bearish) > 0 else 0.0
-            
-            # Round for display and hash stability
-            net_flow = round(net_flow, 2)
-            flow_ratio = round(flow_ratio, 4)
-            
-            return net_flow, flow_ratio, rolling_bullish, rolling_bearish, has_institutional
-
     def get_ticker_snapshot(self, display_symbol: str) -> dict:
         """Return a dict with all relevant per-ticker data in a single lock acquisition."""
         with self._lock:
@@ -756,14 +650,6 @@ class AtmOptionVolumeService:
                     "put_ask": put_ask,
                     "put": put,
                 },
-                "wall_prices": {
-                    "put_wall_call_price": ticker.get("put_wall_call_price"),
-                    "call_wall_put_price": ticker.get("call_wall_put_price"),
-                    "call_wall_call_price": ticker.get("call_wall_call_price"),
-                    "put_wall_put_price": ticker.get("put_wall_put_price"),
-                    "put_wall_plus_spacing_call_price": ticker.get("put_wall_plus_spacing_call_price"),
-                    "call_wall_minus_spacing_put_price": ticker.get("call_wall_minus_spacing_put_price"),
-                },
                 "put_wall": ticker.get("put_wall"),
                 "call_wall": ticker.get("call_wall"),
                 "last_size": ticker.get("last_size", 0),
@@ -771,14 +657,9 @@ class AtmOptionVolumeService:
             }
 
     def get_ticker_quote_symbols(self, display_symbol: str) -> dict:
-        """Return {label: OCC symbol} for the option quotes that keep the
-        Call/Put Price columns live:
-          'put_wall_call' -> CALL at the put-wall (support) strike
-          'call_wall_put' -> PUT at the call-wall (resistance) strike
-          'call_wall_call' -> CALL at the call-wall (resistance) strike
-          'put_wall_put'  -> PUT at the put-wall (support) strike
-          'call_atm'      -> CALL at the ATM strike
-          'put_atm'       -> PUT at the ATM strike
+        """Return {label: OCC symbol} for the ATM option quotes:
+          'call_atm' -> CALL at the ATM strike
+          'put_atm'  -> PUT at the ATM strike
         Empty dict when the ticker lacks usable strikes/expiration.  Index
         tickers (SPX/RUT/NDX) use their own index-option root so the quoted
         prices are index-level, not the ETF-proxy (SPY/IWM/QQQ) strikes."""
@@ -807,10 +688,6 @@ class AtmOptionVolumeService:
                 if strike and strike > 0:
                     out[label] = _make_option_symbol(root, yymmdd, call_put, strike)
 
-            _add("put_wall_call", "C", ticker.get("put_wall"))
-            _add("call_wall_put", "P", ticker.get("call_wall"))
-            _add("call_wall_call", "C", ticker.get("call_wall"))
-            _add("put_wall_put", "P", ticker.get("put_wall"))
             _add("call_atm", "C", ticker.get("atm_strike"))
             _add("put_atm", "P", ticker.get("atm_strike"))
             return out
@@ -959,45 +836,6 @@ class AtmOptionVolumeService:
                 ticker["call_mark"] = float(call_price)
             if put_price is not None:
                 ticker["put_mark"] = float(put_price)
-
-    def set_ticker_wall_prices(self, display_symbol: str,
-                                put_wall_call_price: float | None,
-                                call_wall_put_price: float | None,
-                                call_wall_call_price: float | None = None,
-                                put_wall_put_price: float | None = None,
-                                put_wall_plus_spacing_call_price: float | None = None,
-                                call_wall_minus_spacing_put_price: float | None = None):
-        """Store the option marks at the key wall strikes for a tracked
-        ticker:
-          - put_wall_call_price: CALL mark at the put-wall (support) strike
-          - call_wall_put_price:  PUT mark at the call-wall (resistance) strike
-          - call_wall_call_price: CALL mark at the call-wall (resistance) strike
-          - put_wall_put_price:   PUT mark at the put-wall (support) strike
-          - put_wall_plus_spacing_call_price: CALL mark at put_wall + spacing (Telegram BUY CALL trigger)
-          - call_wall_minus_spacing_put_price: PUT mark at call_wall - spacing (Telegram BUY PUT trigger)
-
-        Pushed alongside ``set_ticker_walls`` from the REST chain recompute
-        (``_recompute_symbol`` / ``_refresh_walls_for_symbol``) so the grid
-        can price the options at the levels rather than at-the-money."""
-        if put_wall_call_price is None and call_wall_put_price is None and call_wall_call_price is None and put_wall_put_price is None and put_wall_plus_spacing_call_price is None and call_wall_minus_spacing_put_price is None:
-            return
-        with self._lock:
-            ticker = _find_flow_for_display(self._ticker_flows, display_symbol)
-            if ticker is None:
-                return
-            if put_wall_call_price is not None:
-                ticker["put_wall_call_price"] = float(put_wall_call_price)
-            if call_wall_put_price is not None:
-                ticker["call_wall_put_price"] = float(call_wall_put_price)
-            if call_wall_call_price is not None:
-                ticker["call_wall_call_price"] = float(call_wall_call_price)
-            if put_wall_put_price is not None:
-                ticker["put_wall_put_price"] = float(put_wall_put_price)
-            if put_wall_plus_spacing_call_price is not None:
-                ticker["put_wall_plus_spacing_call_price"] = float(put_wall_plus_spacing_call_price)
-            if call_wall_minus_spacing_put_price is not None:
-                ticker["call_wall_minus_spacing_put_price"] = float(call_wall_minus_spacing_put_price)
-
 
     def _recalc_atm_if_moved(self, display_symbol: str, ticker: dict,
                              prev_spot: float, spot: float) -> bool:

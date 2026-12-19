@@ -25,6 +25,7 @@ if str(_REPO_ROOT) not in sys.path:
 
 from model.prediction import (  # noqa: E402 - repo root must be on sys.path first
     _EASTERN_TZ,
+    _candle_cache_path,
     _future_timestamps,
     _read_candles,
     format_prediction_output,
@@ -42,7 +43,6 @@ SAMPLE_COUNT = 1
 VERBOSE = True
 
 _TICKER_LIST_FILE = _REPO_ROOT / "ticker_list.json"
-_CANDLE_DIR = _REPO_ROOT / "candles"
 
 
 def load_tickers() -> list[str]:
@@ -52,20 +52,17 @@ def load_tickers() -> list[str]:
 
 
 def _candle_path(ticker: str, timeframe: str) -> Path | None:
-    """Resolve ``candles/{ticker}_{timeframe}.parquet``.
-
-    Index symbols are cached with or without the leading ``$`` depending on
-    the writer, so try both names.
-    """
-    for name in (ticker, ticker.lstrip("$")):
-        path = _CANDLE_DIR / f"{name}_{timeframe}.parquet"
-        if path.exists():
-            return path
-    return None
+    """Resolve an existing candle parquet using the shared alias resolver."""
+    path = Path(_candle_cache_path(ticker, timeframe))
+    return path if path.exists() else None
 
 
 def forecast_batch(
-    predictor, tickers: list[str], verbose: bool = VERBOSE
+    predictor,
+    tickers: list[str],
+    verbose: bool = VERBOSE,
+    *,
+    current_closes: dict[str, float] | None = None,
 ) -> dict[str, pd.DataFrame]:
     """Run one batched Kronos forecast and return ``{ticker: forecast_df}``.
 
@@ -80,13 +77,18 @@ def forecast_batch(
     for ticker in tickers:
         path = _candle_path(ticker, TIMEFRAME)
         if path is None:
-            print(f"Skipping {ticker}: no {TIMEFRAME} candle cache")
+            if verbose:
+                print(f"Skipping {ticker}: no {TIMEFRAME} candle cache")
             continue
 
         df = _read_candles(str(path))
         if len(df) < LOOKBACK:
-            print(f"Skipping {ticker}: {len(df)} rows < lookback {LOOKBACK}")
+            if verbose:
+                print(f"Skipping {ticker}: {len(df)} rows < lookback {LOOKBACK}")
             continue
+
+        if current_closes is not None and len(df) > 0:
+            current_closes[ticker] = float(df["close"].iloc[-1])
 
         # ``predict_batch`` requires every series to have the same history
         # length, so trim each ticker to the hard-coded LOOKBACK window.
@@ -122,24 +124,35 @@ def forecast_batch(
 
 
 def build_cache_entries(
-    results: dict[str, pd.DataFrame], tickers: list[str]
+    results: dict[str, pd.DataFrame],
+    tickers: list[str],
+    current_closes: dict[str, float] | None = None,
 ) -> dict[str, dict]:
     """Wrap batch predictions in the shape the dashboard caches them.
 
     Each entry mirrors ``kronos_forecasts_cache[ticker]``:
     ``{"forecast_df": DataFrame, "forecast_summary": dict}``.
+
+    ``current_closes`` carries the last historical close already read by
+    :func:`forecast_batch`, avoiding a second parquet read per ticker.
     """
+    closes = current_closes or {}
     entries: dict[str, dict] = {}
     for ticker in tickers:
         pred_df = results.get(ticker)
         if pred_df is None or len(pred_df) == 0 or "close" not in pred_df.columns:
             continue
 
-        path = _candle_path(ticker, TIMEFRAME)
-        if path is None:
-            continue
+        current_close = closes.get(ticker)
+        if current_close is None:
+            path = _candle_path(ticker, TIMEFRAME)
+            if path is None:
+                continue
+            history = _read_candles(str(path))
+            if len(history) == 0 or "close" not in history.columns:
+                continue
+            current_close = float(history["close"].iloc[-1])
 
-        current_close = float(_read_candles(str(path))["close"].iloc[-1])
         predicted_close = float(pred_df["close"].iloc[-1])
         change_pct = (
             (predicted_close - current_close) / current_close * 100.0
@@ -192,9 +205,11 @@ def run_batch(
     if predictor is None:
         predictor = initialize_models()
 
-    return build_cache_entries(
-        forecast_batch(predictor, tickers, verbose=verbose), tickers
+    current_closes: dict[str, float] = {}
+    results = forecast_batch(
+        predictor, tickers, verbose=verbose, current_closes=current_closes
     )
+    return build_cache_entries(results, tickers, current_closes)
 
 
 def main() -> None:

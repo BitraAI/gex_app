@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Removed
+- **GEX Wall Telegram alerts** and their supporting calculations (wall trigger conditions, shifted wall-strike marks, alert state and Kronos suffix). **MTF Signal Alerts** remain.
 - **Upside Probability** and **Volatility Amplification** metrics/columns: removed from the Order Flow grid, the candlestick header, `KronosPredictor.get_forecast_summary()`, and the documentation.
 - **Background candle refresher** (`scripts/candle_refresh_service.py`): removed; parquet caches now refresh on read in `model/prediction.py` / `model/prediction_batch.py` and on demand in the Candlesticks tab.
 - **`kronos_params` session default** and the stale `_KRONOS_UPDATE_INTERVAL` 5-minute auto-refresh: forecasts now run on demand (Order Flow button) or on the GEX-zone trigger.
@@ -14,7 +15,7 @@
 - Documentation for Exponential Envelopes and Andean Squeeze indicators in CANDLESTICS.md
 - **Kronos batch forecasting** (`model/prediction_batch.py`): `run_batch()` refreshes every tracked ticker's 5m parquet and returns `kronos_forecasts_cache` entries; the Order Flow **🔄 All Kronos Forecasts** button delegates to it.
 - **GEX-zone auto forecast**: when spot enters a stable call/put wall range, only that ticker is re-forecast through `model.prediction.generate_prediction()` with 5m, `lookback=256`, `pred_len=4`, `sample_count=1`, `T=1.0`, `top_p=0.9` (throttled to once per 60 s).
-- **Zone-triggered Telegram alerts**: alerts now fire only for tickers whose Kronos forecast was just refreshed by the GEX-zone trigger (`_maybe_update_kronos_on_zone()` returns them; `_maybe_send_telegram_alerts(tickers)` sends them). The previous every-refresh, all-ticker alert scan is removed.
+- **Zone-triggered Kronos refresh**: forecasts refresh only for tickers whose Kronos forecast was just refreshed by the GEX-zone trigger (`_maybe_update_kronos_on_zone()`); the previous every-refresh/all-ticker alert usage is removed.
 - **Refresh-before-read candles**: `prediction.py` / `prediction_batch.py` call `fetch_candles_smart` immediately before reading `candles/*.parquet`; `$`/non-`$` aliases resolve to the newest file.
 - **`sample_count` parameter** on `generate_prediction()` and `forecast_dataframe()`.
 - **ADX indicator** on the Candlesticks tab: 14-period Average Directional Index computed from high/low/close, rendered in the oscillator pane with a dashed 25 trend-strength threshold.

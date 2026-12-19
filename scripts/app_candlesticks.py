@@ -102,7 +102,7 @@ def render_candlesticks_frag():
             selected_indicators = st.multiselect(
                 "Indicators",
                 indicator_options,
-                default=["Andean Squeeze", "Exponential Envelopes", "EMA 50"],
+                default=["Andean Squeeze", "Exponential Envelopes", "Supertrend"],
                 label_visibility="collapsed",
                 key=f"candle_indicators_{symbol}",
             )

@@ -1,10 +1,13 @@
+import contextlib
+import io
 import logging
+import math
 import os
 import tempfile
 import time
 from pathlib import Path
 from typing import Any, Optional
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pandas as pd
 from schwab import auth
@@ -113,7 +116,6 @@ async def fetch_option_chain(
     contract_type: Optional[str] = None,
     include_quotes: bool = True,
 ) -> dict[str, Any]:
-    from datetime import date, timedelta
     today = date.today()
     if from_date is None:
         from_date = today.isoformat()
@@ -144,9 +146,7 @@ async def fetch_quotes(
 ) -> dict[str, Any]:
     try:
         result = await client.get_quotes(symbols)
-        if isinstance(result, dict):
-            pass
-        else:
+        if not isinstance(result, dict):
             result = to_json(result) or {}
         if not isinstance(result, dict):
             return {}
@@ -225,7 +225,6 @@ async def get_interest_rate(client: AsyncClient) -> float:
 
 
 async def get_next_earnings_date(client: AsyncClient, symbol: str) -> Optional[str]:
-    from datetime import datetime, timezone
     # 1. Try Schwab quote fundamental data
     try:
         resp = await client.get_quotes([symbol])
@@ -245,7 +244,6 @@ async def get_next_earnings_date(client: AsyncClient, symbol: str) -> Optional[s
     if symbol.upper().lstrip("$") not in _NO_EARNINGS:
         try:
             import yfinance as yf
-            import io, contextlib
             ticker = yf.Ticker(symbol)
 
             # 2a. Try ticker.calendar for earnings dates
@@ -283,7 +281,6 @@ def historical_volatility(prices: list[float], length: int = 20) -> float:
        HV = stdev(log(close_i / close_{i-1}), length) * sqrt(252)
        using rolling sample standard deviation (ddof=1).
     """
-    import math
     # Only the final `length` log-return window is ever returned, so build just
     # that one instead of every rolling window over the full history.
     if len(prices) < length + 1:
@@ -365,7 +362,6 @@ async def fetch_price_history_intraday(
     """Fetch OHLCV candles via REST API for the given timeframe.
     For intraday (MINUTE) frequencies uses explicit datetimes so that
     today's partial trading day is always included."""
-    from datetime import datetime, timedelta, timezone
     try:
         pt, per, ft, f = _api_freq(client, timeframe)
         now = datetime.now(timezone.utc)
@@ -546,7 +542,6 @@ async def fetch_price_history_daily(
         try:
             intraday = await fetch_price_history_intraday(client, symbol, "1m")
             if intraday:
-                from datetime import datetime, timezone
                 from zoneinfo import ZoneInfo
                 _ny = ZoneInfo("America/New_York")
                 today_ny = datetime.now(_ny).date()
@@ -566,8 +561,7 @@ async def fetch_price_history_daily(
                     day_volume = sum(int(b.get("volume", 0) or 0) for b in todays_1m)
                     # NY midnight as UTC ms — matches the convention the daily
                     # API uses for storing daily bars (midnight US/Eastern).
-                    from datetime import datetime as _dt
-                    ny_now = _dt.now(tz=_ny)
+                    ny_now = datetime.now(tz=_ny)
                     ny_midnight = ny_now.replace(hour=0, minute=0, second=0, microsecond=0)
                     day_bucket_ms = int(ny_midnight.astimezone(timezone.utc).timestamp() * 1000)
                     # Drop any existing API-result bar at the same timestamp

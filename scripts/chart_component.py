@@ -1,21 +1,3 @@
-def convert_series_to_dict(series):
-    """Convert a pandas Series to a JSON-serializable dictionary."""
-    result = {}
-    for k, v in series.items():
-        # Convert timestamp to milliseconds for JSON serialization
-        if hasattr(k, 'to_datetime') or hasattr(k, 'tz_localize'):  # pandas Timestamp
-            # Convert to pandas Timestamp if it's not already
-            if not isinstance(k, pd.Timestamp):
-                k = pd.Timestamp(k)
-            # Convert to milliseconds
-            time_key = int(k.timestamp() * 1000)
-        elif hasattr(k, '__str__'):
-            time_key = str(k)
-        else:
-            time_key = k
-        result[time_key] = float(v) if not isinstance(v, (int, float)) else v
-    return result
-
 """Lightweight-charts rendered directly in the main Streamlit document.
 
 The chart lives in a *constant* ``st.html`` host element (with
@@ -46,6 +28,19 @@ _STATIC_LIB_DIR = os.path.join(_BASE_DIR, "static")
 _STATIC_LIB_PATH = os.path.join(_STATIC_LIB_DIR, "_lwc_lib.js")
 _STATIC_LIB_URL = "/app/static/_lwc_lib.js"
 _STATIC_LIB_CHECKED = False
+
+
+def convert_series_to_dict(series):
+    """Convert a pandas Series to a JSON-serializable dictionary."""
+    result = {}
+    for k, v in series.items():
+        # Convert timestamp to milliseconds for JSON serialization
+        if isinstance(k, pd.Timestamp):
+            time_key = int(k.timestamp() * 1000)
+        else:
+            time_key = str(k)
+        result[time_key] = float(v) if not isinstance(v, (int, float)) else v
+    return result
 
 
 def _ensure_static_lib() -> bool:
@@ -1369,7 +1364,6 @@ def build_init_data(
                 period = cfg.get("period", 14)
                 if len(closes) < period:
                     continue
-                import pandas as pd
                 import pandas_ta_classic as ta
                 s = pd.Series(closes)
                 rsi_series = ta.rsi(s, length=period)
@@ -1420,7 +1414,6 @@ def build_init_data(
                 length = cfg.get("length", 14)
                 if len(closes) < length * 2:
                     continue
-                import pandas as pd
                 import pandas_ta_classic as ta
                 adx_df = ta.adx(
                     high=pd.Series(highs),
@@ -1472,7 +1465,6 @@ def build_init_data(
                 multiplier = cfg.get("multiplier", 3.0)
                 if len(highs) < length:
                     continue
-                import pandas as pd
                 import pandas_ta_classic as ta
                 st_df = ta.supertrend(high=pd.Series(highs), low=pd.Series(lows), close=pd.Series(closes), length=length, multiplier=multiplier)
                 st_col = st_df.columns[0]

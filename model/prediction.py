@@ -193,6 +193,12 @@ def calculate_volatility(closes, pred_len):
     return volatility
 
 
+# Candles live next to the app's repo root (shared with scripts.client).
+_CANDLE_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "candles"
+)
+
+
 def _candle_cache_path(ticker: str, timeframe: str) -> str:
     """Resolve ``candles/{ticker}_{timeframe}.parquet``, trying index aliases.
 
@@ -203,7 +209,10 @@ def _candle_cache_path(ticker: str, timeframe: str) -> str:
     """
     canonical = ticker.lstrip("$")
     names = dict.fromkeys((ticker, canonical, f"${canonical}"))
-    candidates = [f"./candles/{name}_{timeframe}.parquet" for name in names]
+    candidates = [
+        os.path.join(_CANDLE_DIR, f"{name}_{timeframe}.parquet")
+        for name in names
+    ]
     existing = [path for path in candidates if os.path.exists(path)]
     if existing:
         return max(existing, key=os.path.getmtime)

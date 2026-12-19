@@ -37,20 +37,26 @@ def render_metrics(analytics: dict, spot: float, last_refresh: Optional[datetime
         f'<div class="value {net_cls}">{net_str}</div></div>',
         unsafe_allow_html=True,
     )
-    tc = analytics.get('total_call_gex', 0)
-    tc_str = f"${tc/1000000:.2f}M" if tc != 0 else "$0.00M"
+
+
+    net_vex = analytics.get('net_vex', 0)
+    net_vex_label = "Net VEX" + (" (via ETF)" if st.session_state.get("etf_analytics") else "")
+    net_vex_cls = "positive" if net_vex >= 0 else "negative"
+    net_vex_str = f"${net_vex/1000000:.2f}M" if net_vex != 0 else "$0.00M"
     col3.markdown(
-        f'<div class="gex-metric"><div class="label">Call GEX</div>'
-        f'<div class="value positive">{tc_str}</div></div>',
+        f'<div class="gex-metric"><div class="label">{net_vex_label}</div>'
+        f'<div class="value {net_vex_cls}">{net_vex_str}</div></div>',
         unsafe_allow_html=True,
     )
-    tp = analytics.get('total_put_gex', 0)
-    tp_str = f"${tp/1000000:.2f}M" if tp != 0 else "$0.00M"
+
+    dp = analytics.get('dealer_position', 'N/A')
+    dp_cls = "positive" if dp and dp.startswith("Long Gamma") else "negative"
     col4.markdown(
-        f'<div class="gex-metric"><div class="label">Put GEX</div>'
-        f'<div class="value negative">{tp_str}</div></div>',
+        f'<div class="gex-metric"><div class="label">Dealer Position</div>'
+        f'<div class="value {dp_cls}">{dp}</div></div>',
         unsafe_allow_html=True,
     )
+
 
     col1, col2, col3, col4 = st.columns(4)
     pw = analytics.get('put_wall')
@@ -81,23 +87,32 @@ def render_metrics(analytics: dict, spot: float, last_refresh: Optional[datetime
         '<div class="value neutral">N/A</div></div>',
         unsafe_allow_html=True,
     )
-    dp = analytics.get('dealer_position', 'N/A')
-    dp_cls = "positive" if dp == "Long Gamma" else "negative"
-    col4.markdown(
-        f'<div class="gex-metric"><div class="label">Dealer Position</div>'
-        f'<div class="value {dp_cls}">{dp}</div></div>',
-        unsafe_allow_html=True,
-    )
 
-    col1, col2, col3 = st.columns(3)
     pin = analytics.get('expected_pin')
-    col1.markdown(
+    col4.markdown(
         f'<div class="gex-metric"><div class="label">Max Pain</div>'
         f'<div class="value neutral">${pin:.2f}</div></div>' if pin else
         '<div class="gex-metric"><div class="label">Max Pain</div>'
         '<div class="value neutral">N/A</div></div>',
         unsafe_allow_html=True,
     )
+
+    col1, col2, col3 = st.columns(3)
+
+    if iv_rank is not None:
+        rank_cls = "negative" if iv_rank > 60 else "positive" if iv_rank < 40 else "warning"
+        col1.markdown(
+            f'<div class="gex-metric"><div class="label">IV Rank</div>'
+            f'<div class="value {rank_cls}">{iv_rank:.2f}%</div></div>',
+            unsafe_allow_html=True,
+        )
+    else:
+        col1.markdown(
+            '<div class="gex-metric"><div class="label">IV Rank</div>'
+            '<div class="value neutral">N/A</div></div>',
+            unsafe_allow_html=True,
+        )
+
     iv_skew = analytics.get('iv_skew')
     if iv_skew is not None:
         skew_cls = "positive" if iv_skew >= 0 else "negative"
@@ -121,19 +136,7 @@ def render_metrics(analytics: dict, spot: float, last_refresh: Optional[datetime
     )
 
     c1, c2, c3 = st.columns([1, 2, 1])
-    if iv_rank is not None:
-        rank_cls = "negative" if iv_rank > 60 else "positive" if iv_rank < 40 else "warning"
-        c1.markdown(
-            f'<div class="gex-metric"><div class="label">IV Rank</div>'
-            f'<div class="value {rank_cls}">{iv_rank:.2f}%</div></div>',
-            unsafe_allow_html=True,
-        )
-    else:
-        c1.markdown(
-            '<div class="gex-metric"><div class="label">IV Rank</div>'
-            '<div class="value neutral">N/A</div></div>',
-            unsafe_allow_html=True,
-        )
+
     em = analytics.get('expected_move')
     if em:
         labels = []

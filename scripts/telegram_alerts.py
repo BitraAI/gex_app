@@ -1,52 +1,20 @@
-"""Telegram alerts: GEX Wall BUY signals + multi-timeframe BUY/SELL signals.
+"""Telegram alerts: multi-timeframe BUY/SELL signals.
 
-Part 1 — GEX Wall alerts. Generates alerts ONLY for two specific BUY
-conditions:
-
-1. BUY CALL: Spot price is below the stable GEX Put Wall upper threshold.
-    Condition: Spot_Price < Put_Wall + (Strike_Spacing / 4)
-    - Put Wall must be confirmed STABLE based on GEX wall stability metrics.
-
-2. BUY PUT: Spot price is above the stable GEX Call Wall lower threshold.
-    Condition: Spot_Price > Call_Wall - (Strike_Spacing / 4)
-    - Call Wall must be confirmed STABLE based on GEX wall stability metrics.
-
- STRICT RULES:
-- Alert ONLY when the respective wall is STABLE and the exact price condition is satisfied.
-- Ignore unstable walls, price outside the specified ranges, and incomplete data.
-- Do NOT generate SELL, HOLD, WAIT, neutral, or speculative alerts.
-- Avoid duplicate alerts for the same stock and signal while the condition remains active.
-- Re-alert only after the condition becomes inactive and triggers again.
-- Monitor all symbols independently.
-- Use real-time spot prices and the latest available GEX data.
-- Do not assume a wall is stable without sufficient confirmation.
-
-OUTPUT FORMAT:
-Only output qualifying alerts, with a maximum of 5 lines per update.
-
-Example:
-AAPL | Spot: 250.25 | BUY CALL @ 45.25 | Put Wall: 250.00 | Exp: 2024-12-20
-TSLA | Spot: 345.50 | BUY PUT @ 345.50 | Call Wall: 346.00 | Exp: 2024-12-20
-
-If no qualifying signals exist, output NOTHING. Do not provide explanations,
-summaries, market commentary, or additional text.
-
-ALERT DELIVERY:
-Alerts are only sent during US market hours (09:30-16:00 ET, Mon-Fri).
-This prevents noise from after-hours and weekend alerts.
-
-Part 2 — Multi-timeframe signals. Every MTF_SCAN_INTERVAL_SECS (5 min) during
-market hours, gold_trading_signal() scans every ticker in ticker_list for:
+Every MTF_SCAN_INTERVAL_SECS (5 min) during market hours,
+gold_trading_signal() scans every ticker in ticker_list for:
 
   BUY  = 4h close > EMA200  AND 15m ADX > 20 AND 15m RSI > 55
          AND 15m close breaks the prior 20-bar high
   SELL = 4h close < EMA200  AND 15m ADX > 20 AND 15m RSI < 45
          AND 15m close breaks the prior 20-bar low
 
-Signals are deduplicated per ticker and sent under a separate
-"MTF Signal Alerts" header on a background worker thread.
+Signals are deduplicated per ticker and sent under the
+"MTF Signal Alerts" header on a background worker thread.  BUY alerts
+recommend BUY CALL at ``atm_strike + spacing`` and SELL alerts recommend
+BUY PUT at ``atm_strike - spacing``.
 """
 
+from datetime import datetime
 import json
 import logging
 import threading
@@ -58,11 +26,16 @@ import pandas as pd
 import pandas_ta_classic as ta
 import streamlit as st
 
-from scripts._utils import is_market_open
+from scripts._utils import extract_quote_last, is_market_open
 
 from scripts import config
-from scripts.option_streaming_service import _normalize_display_symbol
-from scripts.calculations import get_strike_spacing
+from scripts.option_streaming_service import (
+    _get_stream_symbol,
+    _index_option_root,
+    _make_option_symbol,
+    _normalize_display_symbol,
+)
+from scripts.calculations import get_strike_spacing, calculate_atm_strike
 
 logger = logging.getLogger("gex.telegram_alerts")
 
@@ -83,7 +56,6 @@ MTF_LOAD_TIMEFRAMES = ("15m", "4h")
 MTF_FRAME_INDICATORS = {
     "15m": ("rsi", "adx"),
     "4h": ("ema_200",),
-    "1D": ("ema_200",),
 }
 MTF_SCAN_INTERVAL_SECS = 300  # one scan every 5 minutes
 MTF_ADX_LENGTH = 14
@@ -92,101 +64,15 @@ MTF_EMA_LENGTH = 200
 MTF_BREAKOUT_BARS = 20
 
 # Dedup: last alerted signal per ticker.  A ticker re-alerts only after its
-# signal goes flat (None), matching the GEX alert behaviour.
+# signal goes flat (None).
 _mtf_state_lock = threading.Lock()
 _mtf_last_signal: dict[str, str] = {}
 _mtf_scan_thread: threading.Thread | None = None
 _mtf_last_scan_started = 0.0
 
 
-def _wall_is_stable(display_key: str, side: str) -> bool:
-    """Check if a GEX wall is confirmed STABLE.
-
-    Delegates to the single source of truth in flow.py, which tracks
-    stability per ticker in its module-level _wall_stability dict
-    (an unchanged wall surviving _WALL_STABLE_REFRESHES refreshes).
-    """
-    from scripts import flow
-
-    return flow._wall_is_stable(display_key, side)
-
-# Per-ticker alert state tracking - use session state to persist
-# Format: {symbol: {"call": last_alert_ts, "put": last_alert_ts}}
-
-
-def _get_alert_state() -> dict:
-    """Get or create the alert state from session state."""
-    s = st.session_state
-    if "_alert_state" not in s:
-        s["_alert_state"] = {}
-    return s["_alert_state"]
-
-
-def _get_kronos_forecasts_cache() -> dict:
-    """Get or create the Kronos forecasts cache from session state."""
-    s = st.session_state
-    cache_key = 'kronos_forecasts_cache'
-    if cache_key not in s:
-        s[cache_key] = {}
-    return s[cache_key]
-
-
-def _kronos_forecast_suffix(ticker: str) -> str:
-    """Return the ' | Kronos: $X.XX' alert suffix, or '' when unavailable."""
-    entry = _get_kronos_forecasts_cache().get(ticker)
-    if not entry:
-        return ""
-    forecast_data = entry.get("forecast_df")
-    if forecast_data is None or len(forecast_data) == 0:
-        return ""
-    pred_values = forecast_data[["close"]].to_numpy().reshape(1, -1)
-    if pred_values.size == 0:
-        return ""
-    return f" | Kronos: ${float(pred_values[0, -1]):.2f}"
-
-
-def _is_alert_needed(symbol: str, signal_type: str) -> bool:
-    """True when this ticker+signal has no live alert yet.
-
-    Dedup is per (ticker, signal type).  The caller clears the timestamp
-    whenever the full condition goes inactive, so once the condition
-    re-triggers the signal alerts again.
-
-    Signal types: "call" (BUY CALL), "put" (BUY PUT)
-    """
-    state = _get_alert_state()
-    state_symbol = state.setdefault(symbol, {"call": None, "put": None})
-    return state_symbol[signal_type] is None
-
-
-def _update_alert_timestamp(symbol: str, signal_type: str) -> None:
-    """Update the last alert timestamp for a signal."""
-    state = _get_alert_state()
-    state_symbol = state.setdefault(symbol, {"call": None, "put": None})
-    state_symbol[signal_type] = time.time()
-
-
-def _clear_alert_timestamp(symbol: str, signal_type: str) -> None:
-    """Clear the dedup timestamp so the signal can alert again after the
-    condition goes inactive (re-alert on reactivation)."""
-    state = _get_alert_state()
-    state_symbol = state.setdefault(symbol, {"call": None, "put": None})
-    state_symbol[signal_type] = None
-
-
-def clear_alert_timestamps(symbol: str) -> None:
-    """Clear both CALL and PUT dedup timestamps for one symbol.
-
-    Called by the flow grid when a ticker leaves its GEX wall zone, so a
-    later re-entry alerts again even though the alert scan only runs for
-    tickers whose Kronos forecast was just refreshed.
-    """
-    _clear_alert_timestamp(symbol, "call")
-    _clear_alert_timestamp(symbol, "put")
-
-
 # ---------------------------------------------------------------------------
-# Multi-timeframe (15m / 1h / 4h) gold-style signal alerts
+# Multi-timeframe (15m / 4h) signal alerts
 # ---------------------------------------------------------------------------
 
 def _mtf_state_get(symbol: str) -> str | None:
@@ -405,9 +291,65 @@ def _load_signal_frame(
     return frame
 
 
+def _fetch_option_mark(
+    display: str,
+    option_type: str,
+    strike: float,
+    client,
+    atm_svc,
+) -> float | None:
+    """REST mark for the option contract at *strike* on the front expiry.
+
+    The MTF alert recommends an off-ATM contract (BUY CALL atm + spacing,
+    BUY PUT atm - spacing), so the ATM mark in the snapshot is the wrong
+    price.  Quote the target OCC symbol directly and return its mark;
+    None when the symbol cannot be built or the quote is unavailable.
+    """
+    if client is None or atm_svc is None or strike <= 0:
+        return None
+    try:
+        exp = atm_svc.get_ticker_expiration(display)
+        if not exp:
+            return None
+        parts = exp.split("-")
+        if len(parts) != 3:
+            return None
+        yymmdd = parts[0][2:] + parts[1] + parts[2]
+
+        norm = _normalize_display_symbol(display)
+        stream_sym = _get_stream_symbol(norm)
+        if stream_sym != norm:
+            root = _index_option_root(norm, exp)
+            if not root:
+                return None
+        else:
+            root = stream_sym
+
+        occ = _make_option_symbol(root, yymmdd, option_type, strike)
+        from scripts.flow import run_async
+        from scripts.client import fetch_quotes
+
+        resp = run_async(fetch_quotes(client, [occ]))
+        if not isinstance(resp, dict):
+            return None
+        clean = occ.replace(" ", "")
+        qd = resp.get(occ) or resp.get(clean) or {}
+        qq = qd.get("quote") or qd.get(occ) or qd.get(clean) or qd
+        if not isinstance(qq, dict):
+            return None
+        return extract_quote_last(qq, prefer_mark=True)
+    except Exception:
+        logger.debug(
+            "MTF: shifted option mark fetch failed for %s %s %s",
+            display, option_type, strike, exc_info=True,
+        )
+        return None
+
+
 def generate_mtf_telegram_alerts(
     tickers: list[str] | None = None,
     client=None,
+    atm_svc=None,
 ) -> list[str]:
     """Evaluate the multi-timeframe signal for every tracked ticker.
 
@@ -415,6 +357,10 @@ def generate_mtf_telegram_alerts(
     currently BUY/SELL.  Alerts are suppressed while the same signal
     remains active; a flat (None) signal clears the dedup so a later
     re-trigger alerts again.
+
+    *atm_svc* is the ATM option service used for the GEX / ATM-strike /
+    wall context.  It must be passed in when this runs on the scan worker
+    thread, because ``st.session_state`` is not available there.
     """
     if not is_market_open():
         return []
@@ -429,6 +375,11 @@ def generate_mtf_telegram_alerts(
             client = st.session_state.get("client")
         except Exception:
             client = None
+    if atm_svc is None:
+        try:
+            atm_svc = st.session_state.get("atm_option_service")
+        except Exception:
+            atm_svc = None
 
     seen: set[str] = set()
     ordered: list[tuple[str, str]] = []  # (display symbol, cache/API symbol)
@@ -473,12 +424,91 @@ def generate_mtf_telegram_alerts(
             if _mtf_state_get(display) == signal:
                 continue
 
+            # Context fields: net GEX, ATM strike/premium, and GEX walls.
+            # The snapshot is read through the service passed in from the
+            # Streamlit script thread (st.session_state is unavailable on
+            # this worker thread).
+            net_gex = None
+            gex_emoji = "⚪"
+            atm_strike = None
+            expiration = None
+            put_wall = None
+            call_wall = None
+            spot = 0.0
+            if atm_svc is not None:
+                snap = atm_svc.get_ticker_snapshot(display) or {}
+                expiration = atm_svc.get_ticker_expiration(display)
+                spot = snap.get("spot") or 0.0
+                net_gex = snap.get("net_gex")
+                put_wall = snap.get("put_wall")
+                call_wall = snap.get("call_wall")
+                if net_gex is not None:
+                    if net_gex > 0:
+                        gex_emoji = "🟢"
+                    elif net_gex < 0:
+                        gex_emoji = "🔴"
+                    else:
+                        gex_emoji = "⚪"
+
+            # Fall back to the signal bar's close when the live snapshot has
+            # no spot yet, so the ATM strike is still appended.
+            if not spot:
+                try:
+                    spot = float(last_15m["close"])
+                except (TypeError, ValueError):
+                    spot = 0.0
+            if spot > 0:
+                try:
+                    atm_strike = calculate_atm_strike(float(spot))
+                except Exception:
+                    atm_strike = None
+
             trend = "above" if float(last_4h["close"]) >= float(last_4h["ema_200"]) else "below"
             emoji = "🟢" if signal == "BUY" else "🔴"
+            gex_part = ""
+            if net_gex is not None:
+                gex_part = f" | {gex_emoji} GEX: {net_gex:+,.0f}"
+            option_str = ""
+            if atm_strike is not None:
+                spacing = get_strike_spacing(float(spot)) if spot > 0 else 0.0
+                if signal == "BUY":
+                    target_strike = atm_strike + spacing
+                    option_type, option_label = "C", "BUY CALL"
+                else:
+                    target_strike = atm_strike - spacing
+                    option_type, option_label = "P", "BUY PUT"
+                target_price = _fetch_option_mark(
+                    display, option_type, target_strike, client, atm_svc
+                )
+                if target_price is not None:
+                    option_str = f" | {option_label} {target_strike:g} @ {float(target_price):.2f}"
+                else:
+                    option_str = f" | {option_label} {target_strike:g} @ N/A"
+            wall_parts: list[str] = []
+            if put_wall is not None:
+                try:
+                    wall_parts.append(f"Support: {float(put_wall):g}")
+                except (TypeError, ValueError):
+                    pass
+            if call_wall is not None:
+                try:
+                    wall_parts.append(f"Resistance: {float(call_wall):g}")
+                except (TypeError, ValueError):
+                    pass
+            wall_str = f" | {' | '.join(wall_parts)}" if wall_parts else ""
+            exp_part = ""
+            if expiration:
+                try:
+                    exp_mmdd = datetime.strptime(
+                        str(expiration)[:10], "%Y-%m-%d"
+                    ).strftime("%m-%d")
+                    exp_part = f" | Exp: {exp_mmdd}"
+                except (TypeError, ValueError):
+                    pass
             alert = (
                 f"{emoji} {display} | MTF {signal} | {float(last_15m['close']):.2f} | "
                 f"ADX {float(last_15m['adx']):.1f} | RSI {float(last_15m['rsi']):.1f} | "
-                f"4H {trend} EMA200"
+                f"4H {trend} EMA200{gex_part}{option_str}{wall_str}{exp_part}"
             )
             alerts.append(alert)
             _mtf_state_set(display, signal)
@@ -489,10 +519,12 @@ def generate_mtf_telegram_alerts(
     return alerts
 
 
-def _mtf_scan_worker(tickers: list[str], client) -> None:
+def _mtf_scan_worker(tickers: list[str], client, atm_svc=None) -> None:
     global _mtf_scan_thread
     try:
-        alerts = generate_mtf_telegram_alerts(tickers=tickers, client=client)
+        alerts = generate_mtf_telegram_alerts(
+            tickers=tickers, client=client, atm_svc=atm_svc
+        )
         if alerts:
             send_mtf_alerts(alerts)
     except Exception:
@@ -502,16 +534,29 @@ def _mtf_scan_worker(tickers: list[str], client) -> None:
             _mtf_scan_thread = None
 
 
-def maybe_send_mtf_alerts(tickers: list[str] | None = None, client=None) -> None:
+def maybe_send_mtf_alerts(
+    tickers: list[str] | None = None,
+    client=None,
+    atm_svc=None,
+) -> None:
     """Start a throttled background scan for the multi-timeframe signal.
 
     Safe to call on every UI tick: it only launches one worker every
     ``MTF_SCAN_INTERVAL_SECS`` and never blocks the calling fragment.
+
+    *atm_svc* should be supplied from the Streamlit script thread so the
+    worker can append GEX, the ATM strike and the GEX walls to each alert.
     """
     global _mtf_scan_thread, _mtf_last_scan_started
 
     if not TELEGRAM_CONFIGURED or not is_market_open():
         return
+
+    if atm_svc is None:
+        try:
+            atm_svc = st.session_state.get("atm_option_service")
+        except Exception:
+            atm_svc = None
 
     now = time.time()
     with _mtf_state_lock:
@@ -538,163 +583,13 @@ def maybe_send_mtf_alerts(tickers: list[str] | None = None, client=None) -> None
 
     thread = threading.Thread(
         target=_mtf_scan_worker,
-        args=(list(tickers), client),
+        args=(list(tickers), client, atm_svc),
         daemon=True,
         name="mtf-signal-scan",
     )
     with _mtf_state_lock:
         _mtf_scan_thread = thread
     thread.start()
-
-
-def generate_telegram_alerts(tickers: list[str] | None = None) -> list[str]:
-    """Generate Telegram alerts for qualifying BUY signals.
-
-    Args:
-        tickers: Optional display symbols to scan. When omitted, every tracked
-            ticker (plus the currently selected symbol) is scanned. The flow
-            grid passes only the tickers whose Kronos forecast was just
-            refreshed by the GEX-zone trigger.
-
-    Returns a list of alert strings (max 5) for symbols that meet the criteria.
-    Only sends alerts during US market hours (09:30-16:00 ET, Mon-Fri).
-    """
-    # Only generate alerts during market hours
-    if not is_market_open():
-        return []
-
-    alerts: list[str] = []
-    s = st.session_state
-
-    if tickers is None:
-        # Get the current symbol and all tracked tickers
-        current_sym = _normalize_display_symbol(s.get("symbol", ""))
-        tickers = list(s.get("ticker_list", []))
-
-        # If current symbol is not in ticker history, add it
-        if current_sym and current_sym not in tickers:
-            tickers = [current_sym] + tickers
-    else:
-        # Normalize and dedupe the explicit list, preserving order.
-        seen: set[str] = set()
-        normalized: list[str] = []
-        for ticker in tickers:
-            t_upper = _normalize_display_symbol(ticker)
-            if t_upper and t_upper not in seen:
-                seen.add(t_upper)
-                normalized.append(t_upper)
-        tickers = normalized
-
-    for ticker in tickers:
-        if len(alerts) >= 5:
-            break
-
-        t_upper = _normalize_display_symbol(ticker)
-
-        # Get current data
-        atm_svc = s.get("atm_option_service")
-        if not atm_svc:
-            continue
-
-        snap = atm_svc.get_ticker_snapshot(t_upper)
-        if not snap:
-            continue
-
-        spot = snap.get("spot", 0.0)
-        put_wall = snap.get("put_wall")
-        call_wall = snap.get("call_wall")
-        wall_prices = snap.get("wall_prices", {})
-        net_gex = snap.get("net_gex")
-        # The snapshot has no expiration field; ask the service directly.
-        expiration = atm_svc.get_ticker_expiration(t_upper)
-
-        # Skip if missing critical data
-        if spot <= 0:
-            continue
-
-        # Format expiration date for display
-        exp_date = ""
-        if expiration:
-            # expiration is typically in format "YYYY-MM-DD" or similar
-            exp_date = expiration
-
-        spacing = get_strike_spacing(spot) if spot > 0 else 1.0
-        zone = spacing * 0.25
-
-        # Format NET GEX as plain text. Telegram's HTML parse_mode does NOT
-        # support <span> or inline color styles — sending them makes the API
-        # reject the whole message with HTTP 400 ("can't parse entities: Tag
-        # span ..."). Use a colored emoji + explicit sign to convey direction.
-        if net_gex is not None:
-            if net_gex > 0:
-                _gex_emoji = "🟢"
-            elif net_gex < 0:
-                _gex_emoji = "🔴"
-            else:
-                _gex_emoji = "⚪"
-            gex_str = f"{_gex_emoji} GEX: {net_gex:+,.0f}"
-        else:
-            gex_str = "GEX: N/A"
-
-        # BUY CALL requires ALL of:
-        #   - Spot < Put_Wall + (Strike_Spacing / 4)
-        #   - Put Wall STABLE
-        #   - net GEX > 0
-        _call_ok = (
-            put_wall is not None
-            and spot < put_wall + zone
-            and _wall_is_stable(t_upper, "put")
-            and net_gex is not None and net_gex > 0
-        )
-        if _call_ok:
-            if _is_alert_needed(t_upper, "call"):
-                # CALL mark at put_wall + spacing strike
-                target_strike_call = put_wall + spacing
-                # Get CALL price at the target strike (put_wall + spacing)
-                call_price = wall_prices.get("put_wall_plus_spacing_call_price")
-                call_str = f"{float(call_price):.2f}" if call_price is not None else "N/A"
-                kronos_str = _kronos_forecast_suffix(t_upper)
-
-                alert = f"{gex_str} | {t_upper} | {spot:.2f} | BUY CALL {target_strike_call:.2f} @ {call_str}{kronos_str} | Exp: {exp_date}"
-                alerts.append(alert)
-                _update_alert_timestamp(t_upper, "call")
-                logger.info(f"TELEGRAM ALERT generated: {alert}")
-                if len(alerts) >= 5:
-                    break
-        else:
-            # Condition inactive -> clear dedup so a later re-trigger re-alerts.
-            _clear_alert_timestamp(t_upper, "call")
-
-        # BUY PUT requires ALL of:
-        #   - Spot > Call_Wall - (Strike_Spacing / 4)
-        #   - Call Wall STABLE
-        #   - net GEX < 0
-        _put_ok = (
-            call_wall is not None
-            and spot > call_wall - zone
-            and _wall_is_stable(t_upper, "call")
-            and net_gex is not None and net_gex < 0
-        )
-        if _put_ok:
-            if _is_alert_needed(t_upper, "put"):
-                # PUT mark at call_wall - spacing strike
-                target_strike_put = call_wall - spacing
-                # Get PUT price at the target strike (call_wall - spacing)
-                put_price = wall_prices.get("call_wall_minus_spacing_put_price")
-                put_str = f"{float(put_price):.2f}" if put_price is not None else "N/A"
-                kronos_str = _kronos_forecast_suffix(t_upper)
-
-                alert = f"{gex_str} | {t_upper} | {spot:.2f} | BUY PUT {target_strike_put:.2f} @ {put_str}{kronos_str} | Exp: {exp_date}"
-                alerts.append(alert)
-                _update_alert_timestamp(t_upper, "put")
-                logger.info(f"TELEGRAM ALERT generated: {alert}")
-                if len(alerts) >= 5:
-                    break
-        else:
-            # Condition inactive -> clear dedup so a later re-trigger re-alerts.
-            _clear_alert_timestamp(t_upper, "put")
-
-    return alerts
 
 
 def _send_telegram_message(title: str, alerts: list[str]) -> bool:
@@ -737,11 +632,6 @@ def _send_telegram_message(title: str, alerts: list[str]) -> bool:
     except Exception as e:
         logger.error(f"Failed to send Telegram alert: {e}")
         return False
-
-
-def send_telegram_alerts(alerts: list[str]) -> bool:
-    """Send GEX-wall alerts to Telegram if configured (max 5 lines)."""
-    return _send_telegram_message("GEX Alerts", alerts[:5])
 
 
 def send_mtf_alerts(alerts: list[str]) -> bool:

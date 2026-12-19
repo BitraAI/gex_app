@@ -2,15 +2,18 @@ import asyncio
 import logging
 import threading
 
-from scripts._constants import STREAM_RECONNECT_DELAY, STREAM_RETRY_DELAY, STREAM_RETRY_BACKOFF
-
-logger = logging.getLogger(__name__)
-
 import pandas as pd
 from schwab.streaming import StreamClient
 
-from scripts._constants import MAX_BAR_ROWS
-from scripts._utils import bars_to_dataframe
+from scripts._constants import (
+    MAX_BAR_ROWS,
+    STREAM_RECONNECT_DELAY,
+    STREAM_RETRY_BACKOFF,
+    STREAM_RETRY_DELAY,
+)
+from scripts._utils import bars_to_dataframe, infer_trade_direction
+
+logger = logging.getLogger(__name__)
 
 
 class StreamingService:
@@ -28,10 +31,7 @@ class StreamingService:
         self._running = False
         self._stream_task: asyncio.Task | None = None
 
-        # Debug state
-        self._ticks_received = 0
         self._connected = False
-        self._last_error: str | None = None
 
         # Callbacks invoked after a successful re-login + re-subscribe
         # so other services (ATM option flow) can re-subscribe on the
@@ -63,11 +63,6 @@ class StreamingService:
         return self._last_price
 
     @property
-    def ticks_received(self) -> int:
-        with self._lock:
-            return self._ticks_received
-
-    @property
     def has_data(self) -> bool:
         with self._lock:
             return self._current_bar is not None or bool(self._bars)
@@ -91,7 +86,6 @@ class StreamingService:
             self._bars = []
             self._current_bucket = None
             self._current_bar = None
-            self._ticks_received = 0
             self._bid_price = None
             self._ask_price = None
             self._last_price = None
@@ -178,7 +172,6 @@ class StreamingService:
         self._last_direction = direction
 
     def _infer_dir(self, price: float) -> str:
-        from scripts._utils import infer_trade_direction
         return infer_trade_direction(
             price, self._bid_price, self._ask_price,
             self._prev_price, self._last_direction,
@@ -205,8 +198,6 @@ class StreamingService:
         def _l1_handler(msg):
             with self._lock:
                 for c in msg.get("content", []):
-                    self._ticks_received += 1
-
                     # Capture latest bid/ask for direction inference
                     bid = c.get("BID_PRICE", None)
                     ask = c.get("ASK_PRICE", None)
@@ -232,9 +223,7 @@ class StreamingService:
 
         try:
             await sc.login()
-        except Exception as e:
-            with self._lock:
-                self._last_error = f"Login failed: {e}"
+        except Exception:
             return
 
         # Subscribe to all services: Level 1 for the chart symbol + Level 2
@@ -242,9 +231,7 @@ class StreamingService:
         while self._running and self._symbol:
             try:
                 await sc.level_one_equity_subs([self._symbol])
-            except Exception as e:
-                with self._lock:
-                    self._last_error = f"Subs failed: {e}"
+            except Exception:
                 await asyncio.sleep(STREAM_RECONNECT_DELAY)
                 continue
             break
@@ -256,9 +243,7 @@ class StreamingService:
         while self._running:
             try:
                 await sc.handle_message()
-            except Exception as e:
-                with self._lock:
-                    self._last_error = f"handle_message: {e}"
+            except Exception:
                 await asyncio.sleep(STREAM_RETRY_DELAY)
                 if self._running and self._symbol:
                     try:
@@ -281,10 +266,9 @@ class StreamingService:
                                     asyncio.ensure_future(result)
                             except Exception:
                                 pass
-                    except Exception as e2:
+                    except Exception:
                         with self._lock:
                             self._connected = False
-                            self._last_error = f"re-login failed: {e2}"
 
     # Connection state tracking
     @property

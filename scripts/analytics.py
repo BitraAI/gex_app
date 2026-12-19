@@ -5,7 +5,6 @@ from scripts.calculations import (
     aggregate_by_strike,
     aggregate_by_expiration,
     compute_totals,
-    get_strike_spacing,
 )
 from scripts.svi import calibrate as calibrate_ssvi
 from scripts.svi import skew_for_tte as ssvi_skew_for_tte
@@ -95,6 +94,9 @@ def compute_analytics(
     analytics["total_call_gex"] = totals["total_call_gex"]
     analytics["total_put_gex"] = totals["total_put_gex"]
     analytics["net_gex"] = totals["net_gex"]
+    analytics["total_call_vex"] = totals["total_call_vex"]
+    analytics["total_put_vex"] = totals["total_put_vex"]
+    analytics["net_vex"] = totals["net_vex"]
     
     call_wall = _find_wall(strikes, spot, "call")
     put_wall = _find_wall(strikes, spot, "put")
@@ -120,31 +122,6 @@ def compute_analytics(
             if top_3:
                 top_3_gex_sum = sum(abs(s.get("put_gex", 0)) for s in top_3)
                 analytics["put_wall_strength"] = round(top_3_gex_sum, 2)
-
-    _call_wall_opts = [e for e in data if e["strike"] == call_wall and e["type"] == "CALL"] if call_wall else []
-    _put_wall_opts = [e for e in data if e["strike"] == put_wall and e["type"] == "PUT"] if put_wall else []
-    analytics["call_wall_mark"] = min(_call_wall_opts, key=lambda e: e.get("days_to_exp", 999)).get("mark") if _call_wall_opts else None
-    analytics["put_wall_mark"] = min(_put_wall_opts, key=lambda e: e.get("days_to_exp", 999)).get("mark") if _put_wall_opts else None
-
-    # Cross-wall marks: the CALL price at the put-wall (support) strike and
-    # the PUT price at the call-wall (resistance) strike.  These power the
-    # grid's Call Price / Put Price columns so the options are priced at the
-    # key levels rather than at-the-money.
-    _put_wall_calls = [e for e in data if e["strike"] == put_wall and e["type"] == "CALL"] if put_wall else []
-    _call_wall_puts = [e for e in data if e["strike"] == call_wall and e["type"] == "PUT"] if call_wall else []
-    analytics["put_wall_call_price"] = min(_put_wall_calls, key=lambda e: e.get("days_to_exp", 999)).get("mark") if _put_wall_calls else None
-    analytics["call_wall_put_price"] = min(_call_wall_puts, key=lambda e: e.get("days_to_exp", 999)).get("mark") if _call_wall_puts else None
-
-    # Prices at extended wall strikes for Telegram alerts
-    spacing = get_strike_spacing(spot)
-    # BUY CALL trigger strike: put_wall + spacing, get CALL price at that strike
-    call_strike_at_put_wall_plus = put_wall + spacing if put_wall else None
-    _calls_at_target = [e for e in data if e["strike"] == call_strike_at_put_wall_plus and e["type"] == "CALL"] if call_strike_at_put_wall_plus else []
-    analytics["put_wall_plus_spacing_call_price"] = min(_calls_at_target, key=lambda e: e.get("days_to_exp", 999)).get("mark") if _calls_at_target else None
-    # BUY PUT trigger strike: call_wall - spacing, get PUT price at that strike
-    put_strike_at_call_wall_minus = call_wall - spacing if call_wall else None
-    _puts_at_target = [e for e in data if e["strike"] == put_strike_at_call_wall_minus and e["type"] == "PUT"] if put_strike_at_call_wall_minus else []
-    analytics["call_wall_minus_spacing_put_price"] = min(_puts_at_target, key=lambda e: e.get("days_to_exp", 999)).get("mark") if _puts_at_target else None
 
     atm_strike = min(strikes, key=lambda s: abs(s["strike"] - spot))["strike"] if strikes else None
     analytics["atm_strike"] = atm_strike

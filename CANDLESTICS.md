@@ -19,7 +19,7 @@ the whole app — equity `StreamingService` and the ATM option
 ## Controls
 
 - **Timeframe** (`st.selectbox`): `1m, 2m, 5m, 15m, 30m, 1h, 4h, 1D, W`.
-- **Indicators** (`st.multiselect`, default `Andean Squeeze`, `Exponential Envelopes`, `VWAP`): `SMA 20`, `SMA 50`, `EMA 20`, `EMA 50`, `EMA 200`, `RSI`, `Supertrend`, `ADX`, `Volume Profile`, `VWAP`, `Half Trend`, `Volume`, `Andean Squeeze`, `Exponential Envelopes`.
+- **Indicators** (`st.multiselect`, default `Andean Squeeze`, `Exponential Envelopes`, `Supertrend`): `SMA 20`, `SMA 50`, `EMA 20`, `EMA 50`, `EMA 200`, `RSI`, `Supertrend`, `ADX`, `Volume Profile`, `VWAP`, `Half Trend`, `Volume`, `Andean Squeeze`, `Exponential Envelopes`.
 
 The Kronos sampling controls (lookback, prediction length, temperature,
 top-p) and the **🔄 Kronos Forecast** button/results live on the separate

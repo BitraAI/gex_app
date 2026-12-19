@@ -21,10 +21,6 @@ from scripts.option_streaming_service import _find_flow_for_display, _normalize_
 from scripts.client import fetch_quotes
 from scripts.calculations import calculate_atm_strike, get_strike_spacing
 
-# Telegram alerts - module-level check for configuration
-# (imports are done inside functions to avoid circular dependencies)
-
-
 
 # Per-ticker analytics cache + event-driven trigger tracking
 _ticker_analytics_cache: dict[str, dict] = {}
@@ -335,11 +331,11 @@ def ensure_atm_streaming(stream_symbol: str):
 
     if svc and svc.is_connected and atm_svc and _first_exp:
 
-        # Refresh the wall-strike marks for every tracked ticker every
-        # ~2 s.  The streamed L1 bids only cover ATM strikes, and the wall
-        # marks are otherwise pushed only by the throttled analytics
-        # recompute (30-180 s), which makes the grid look frozen.  Quote
-        # the ATM and wall-strike OCC symbols in one batched REST call.
+        # Refresh the ATM option marks for every tracked ticker every
+        # ~2 s.  The streamed L1 bids only cover ATM strikes, and the
+        # ATM marks are otherwise pushed only by the throttled analytics
+        # recompute (30-180 s).  Quote the ATM OCC symbols in one batched
+        # REST call.
         _last_opt_ts = s.get("_opt_price_fetch_ts", 0.0)
         if _time_mod.time() - _last_opt_ts >= 2:
             s["_opt_price_fetch_ts"] = _time_mod.time()
@@ -349,14 +345,14 @@ def ensure_atm_streaming(stream_symbol: str):
                 for _label, _occ in atm_svc.get_ticker_quote_symbols(_t_upper).items():
                     _quote_map.setdefault(_occ, (_t_upper, _label))
             if not _quote_map:
-                # Silent-skip guard: no quote symbols means the Call/Put
-                # Price columns can never update — surface it (throttled)
-                # instead of failing quietly.
+                # Silent-skip guard: no quote symbols means the ATM option
+                # marks can never update — surface it (throttled) instead
+                # of failing quietly.
                 if _time_mod.time() - s.get("_opt_nosyms_log_ts", 0.0) >= 60:
                     s["_opt_nosyms_log_ts"] = _time_mod.time()
                     logger.info(
                         "[ensure_atm_streaming] no option quote symbols for %s "
-                        "(missing walls/ATM strike or expiration?)",
+                        "(missing ATM strike or expiration?)",
                         _all_tickers,
                     )
             if _quote_map:
@@ -391,12 +387,6 @@ def ensure_atm_streaming(stream_symbol: str):
                                 len(_quote_map), _sample,
                             )
                     for _tk, _marks in _per_ticker.items():
-                        _pwc = _marks.get("put_wall_call")
-                        _cwp = _marks.get("call_wall_put")
-                        _cwc = _marks.get("call_wall_call")
-                        _pwp = _marks.get("put_wall_put")
-                        if _pwc is not None or _cwp is not None or _cwc is not None or _pwp is not None:
-                            atm_svc.set_ticker_wall_prices(_tk, _pwc, _cwp, _cwc, _pwp)
                         _acall = _marks.get("call_atm")
                         _aput = _marks.get("put_atm")
                         if _acall is not None or _aput is not None:
@@ -846,24 +836,18 @@ def _update_kronos_forecast_for_ticker(ticker: str) -> bool:
     return True
 
 
-def _maybe_update_kronos_on_zone() -> list[str]:
-    """Refresh Kronos for tickers whose spot sits in a stable GEX wall zone.
-
-    Returns the display symbols (``$``-less, uppercase) whose forecast was
-    actually refreshed in this call. The caller uses that list to send a
-    Telegram alert for exactly those tickers — no other alerts are generated.
-    """
+def _maybe_update_kronos_on_zone() -> None:
+    """Refresh Kronos for tickers whose spot sits in a stable GEX wall zone."""
     s = st.session_state
-    refreshed: list[str] = []
     if not s.get("kronos_enabled", True):
-        return refreshed
+        return
     atm_svc = s.get("atm_option_service")
     if not atm_svc:
-        return refreshed
+        return
 
     ticker_list = s.get("ticker_list", [])
     if not ticker_list:
-        return refreshed
+        return
 
     # Track last update and zone entry state
     _zone_last_update = s.get("_kronos_zone_last_update", {})
@@ -944,7 +928,6 @@ def _maybe_update_kronos_on_zone() -> list[str]:
                     ok = _update_kronos_forecast_for_ticker(t)
                     _zone_last_update[t_upper] = now
                     if ok:
-                        refreshed.append(t_upper)
                         logger.info(f"[Kronos Zone] Kronos forecast refreshed for {t_upper} due to zone {'entry' if zone_entry else 'update'}.")
                 except Exception as e:
                     logger.warning(f"[Kronos Zone] Failed to refresh Kronos forecast for {t_upper}: {e}", exc_info=True)
@@ -953,18 +936,12 @@ def _maybe_update_kronos_on_zone() -> list[str]:
             _zone_state[t_upper] = {"in_zone": True, "side": side}
         else:
             # Reset state when leaving the zone so the next entry triggers
-            # (and can alert) again even though no alert scan runs in between.
+            # an immediate forecast refresh.
             if prev_in_zone:
                 _zone_state[t_upper] = {"in_zone": False, "side": None}
-                try:
-                    from scripts import telegram_alerts
-                    telegram_alerts.clear_alert_timestamps(t_upper)
-                except Exception:
-                    pass
 
     s["_kronos_zone_last_update"] = _zone_last_update
     s["_kronos_zone_state"] = _zone_state
-    return refreshed
 
 
 # ---------------------------------------------------------------------------
@@ -1010,7 +987,7 @@ async def _compute_walls_for_symbol(client, symbol: str) -> dict | None:
 
 
 def _push_walls_to_service(display_key: str, analytics: dict, data: list[dict], atm_svc) -> None:
-    """Push walls, expirations, ATM marks and wall-strike marks to the ATM service.
+    """Push walls, expirations and ATM marks to the ATM service.
 
     Shared by the full recompute and the lightweight wall refresh so both
     paths keep the streaming service in sync identically.
@@ -1055,17 +1032,6 @@ def _push_walls_to_service(display_key: str, analytics: dict, data: list[dict], 
         # Delta values for index tickers ($SPX, $RUT, etc.) used by Net Flow.
         if _call_delta is not None or _put_delta is not None:
             atm_svc.set_ticker_atm_deltas(display_key, _call_delta, _put_delta)
-
-    # Option marks at the key wall strikes and extended strikes for Telegram.
-    atm_svc.set_ticker_wall_prices(
-        display_key,
-        analytics.get("put_wall_call_price"),
-        analytics.get("call_wall_put_price"),
-        analytics.get("call_wall_mark"),
-        analytics.get("put_wall_mark"),
-        analytics.get("put_wall_plus_spacing_call_price"),
-        analytics.get("call_wall_minus_spacing_put_price"),
-    )
 
 
 async def _recompute_symbol(display_key: str, client, loop, atm_svc=None) -> None:
@@ -1271,27 +1237,26 @@ def render_atm_order_flow_grid():
                                 pred_df = forecast_data["forecast_df"]
                                 if pred_df is not None and len(pred_df) > 0:
                                     # Get the first (open) and last (close) prediction values
-                                    if len(pred_df) > 0:
-                                        open_val = pred_df.iloc[0].get("close", None)
-                                        close_val = pred_df.iloc[-1].get("close", None)
+                                    open_val = pred_df.iloc[0].get("close", None)
+                                    close_val = pred_df.iloc[-1].get("close", None)
 
-                                        if open_val is not None and close_val is not None:
-                                            # Determine prediction direction
-                                            if close_val > open_val:
-                                                direction = "Bullish 🟢"
-                                            elif close_val < open_val:
-                                                direction = "Bearish 🔴"
-                                            else:
-                                                direction = "Neutral ⚪"
+                                    if open_val is not None and close_val is not None:
+                                        # Determine prediction direction
+                                        if close_val > open_val:
+                                            direction = "Bullish 🟢"
+                                        elif close_val < open_val:
+                                            direction = "Bearish 🔴"
+                                        else:
+                                            direction = "Neutral ⚪"
 
-                                            change_pct = ((close_val - open_val) / open_val * 100) if open_val != 0 else 0
-                                            results_data.append({
-                                                "Ticker": ticker,
-                                                "Open": open_val,
-                                                "Close": close_val,
-                                                "Change %": f"{change_pct:+.2f}%",
-                                                "Direction": direction
-                                            })
+                                        change_pct = ((close_val - open_val) / open_val * 100) if open_val != 0 else 0
+                                        results_data.append({
+                                            "Ticker": ticker,
+                                            "Open": open_val,
+                                            "Close": close_val,
+                                            "Change %": f"{change_pct:+.2f}%",
+                                            "Direction": direction
+                                        })
 
                         if results_data:
                             st.dataframe(
@@ -1389,7 +1354,7 @@ def render_atm_order_flow_grid():
 
             if forecast_data is not None and len(forecast_data) > 0 and "close" in forecast_data.columns:
                 latest_close = float(forecast_data["close"].iloc[-1])
-                latest_open = float(forecast_data["close"].iloc[0]) if len(forecast_data) > 0 else None
+                latest_open = float(forecast_data["close"].iloc[0])
                 rows[-1]["Kronos Forecast"] = latest_close
                 rows[-1]["Kronos Forecast Open"] = latest_open  # kept for legacy
             else:
@@ -1582,42 +1547,12 @@ def render_flow_frag():
     maybe_refresh_walls()
     
     # Auto-refresh Kronos forecast when spot enters a stable GEX wall zone
-    zone_refreshed = _maybe_update_kronos_on_zone()
+    _maybe_update_kronos_on_zone()
 
-    # Only alert for tickers whose Kronos forecast was just updated by the
-    # zone trigger — this is the sole GEX-wall Telegram alert path.
-    _maybe_send_telegram_alerts(zone_refreshed)
-
-    # Multi-timeframe (15m / 1h / 4h) BUY/SELL signal scan for every ticker
+    # Multi-timeframe (15m / 4h) BUY/SELL signal scan for every ticker
     # in ticker_list.  Throttled to once every 5 minutes and run on a worker
     # thread so candle refreshes never block this 2 s fragment.
     _maybe_send_mtf_telegram_alerts()
-
-
-def _maybe_send_telegram_alerts(tickers: list[str] | None = None) -> None:
-    """Send a Telegram alert for tickers just refreshed by the zone trigger.
-
-    Called by render_flow_frag() right after _maybe_update_kronos_on_zone(),
-    so an alert only goes out when a ticker's Kronos forecast was actually
-    updated and its spot is inside a stable put/call wall zone.
-    """
-    if not tickers:
-        return
-    # Check if Telegram is configured (import locally to avoid circular deps)
-    try:
-        from scripts import config
-        telegram_configured = bool(config.TELEGRAM_BOT_TOKEN and config.TELEGRAM_CHAT_ID)
-        if not telegram_configured:
-            return
-        
-        # Import telegram_alerts module
-        from scripts import telegram_alerts
-        alerts = telegram_alerts.generate_telegram_alerts(tickers)
-        if alerts:
-            telegram_alerts.send_telegram_alerts(alerts)
-    except ImportError:
-        # telegram_alerts not available, silently skip
-        pass
 
 
 def _maybe_send_mtf_telegram_alerts() -> None:
@@ -1637,6 +1572,7 @@ def _maybe_send_mtf_telegram_alerts() -> None:
         telegram_alerts.maybe_send_mtf_alerts(
             tickers=list(st.session_state.get("ticker_list", [])),
             client=st.session_state.get("client"),
+            atm_svc=st.session_state.get("atm_option_service"),
         )
     except ImportError:
         pass

@@ -180,8 +180,7 @@ def compute_strike_increment(options_data: list[dict]) -> float | None:
     return None
 
 
-_NY_TZ = ZoneInfo("America/New_York")
-_secs_since_930_cache: tuple[tuple[int, int], float] | None = None  # ((hh, mm), secs)
+_secs_since_930_cache: tuple[tuple[int, int, int, int, int], float] | None = None  # ((Y,m,d,hh,mm), secs)
 
 
 def secs_since_market_open() -> float:
@@ -189,12 +188,13 @@ def secs_since_market_open() -> float:
     session (0..23400).  Cached per minute — recomputed for thousands of
     options per chain parse, and minute granularity is sufficient."""
     global _secs_since_930_cache
-    if not is_market_open():
-        return 0.0
     now = datetime.now(_NY_TZ)
-    key = (now.hour, now.minute)
+    key = (now.year, now.month, now.day, now.hour, now.minute)
     if _secs_since_930_cache is not None and _secs_since_930_cache[0] == key:
         return _secs_since_930_cache[1]
+    if not is_market_open():
+        _secs_since_930_cache = (key, 0.0)
+        return 0.0
     secs = max(0, min(now.hour * 3600 + now.minute * 60 + now.second - 34200, 23400))
     _secs_since_930_cache = (key, secs)
     return secs

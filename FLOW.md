@@ -92,14 +92,9 @@ zone clears the state so the next entry triggers immediately. Results are
 stored in `kronos_forecasts_cache` under both the raw (`$SPX`) and normalized
 (`SPX`) keys. The trigger is skipped when `kronos_enabled` is off.
 
-This trigger is the GEX-wall Telegram alert path: after a ticker's forecast is
-refreshed, `_maybe_send_telegram_alerts(tickers)` evaluates the BUY CALL/PUT
-conditions for that ticker and sends at most one alert per zone stay (see
-`TELEGRAM.md`).
-
-A second, independent alert path runs `_maybe_send_mtf_telegram_alerts()` on the
+The only Telegram alert path runs `_maybe_send_mtf_telegram_alerts()` on the
 same fragment. It is throttled to one background scan every 5 minutes and
-evaluates the 15m/1h/4h `gold_trading_signal()` for every ticker in
+evaluates the 15m/4h `gold_trading_signal()` for every ticker in
 `ticker_list`; it does not depend on Kronos or GEX walls (see `TELEGRAM.md`).
 
 ## Refresh cadence
@@ -127,24 +122,10 @@ spot so Support/Resistance track the live price.
 - **Green** — `is_market_open()` is true → "Market Open".
 - **Orange** — otherwise → "Market Closed".
 
-## Net-flow internals (computed, not displayed)
+## Net-flow internals
 
-`get_ticker_net_flow()` still computes delta-weighted net flow from the 4
-most active expirations with non-zero volume:
-
-- Bullish = buying calls + selling puts; bearish = selling calls + buying
-  puts.
-- Each print is weighted by its own contract delta (live streamed `DELTA`,
-  falling back to the front-expiry REST delta, then ±0.5).
-- Returns net flow, bullish share (`bull / (bull + bear)`), rolling
-  60-second bullish/bearish totals, and an institutional flag for any print
-  ≥ $100k premium.
-
-These values are **not rendered as grid columns** currently. The render
-hash references them defensively (`.get(...)`) so older cached rows do not
-break. The service also still tracks book-pressure, absorption, and
-liquidity-flow internals; those feed the Unusual Trades / alert paths rather
-than the grid.
+The service tracks book-pressure, absorption, and liquidity-flow internals;
+those feed the Unusual Trades / alert paths rather than the grid.
 
 ## Key functions
 
@@ -169,7 +150,6 @@ than the grid.
   - `get_ticker_snapshot()` — one-lock snapshot used by each row.
   - `get_ticker_expiration()`, `get_ticker_spot()`,
     `get_ticker_quote_symbols()`.
-  - `get_ticker_net_flow()` — net flow / flow ratio internals.
   - `get_unusual_prints()` — large prints and sweep detection.
 - `scripts/analytics.py` — `compute_analytics()` and `_find_wall()`.
 - `scripts/index_spot_poller.py` — REST spot polling for index symbols.

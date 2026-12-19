@@ -84,15 +84,26 @@ def compute_totals(data: list[dict[str, Any]]) -> dict[str, float]:
             "total_call_gex": 0.0,
             "total_put_gex": 0.0,
             "net_gex": 0.0,
+            "total_call_vex": 0.0,
+            "total_put_vex": 0.0,
+            "net_vex": 0.0,
         }
     
     total_call_gex = sum(e.get("gex", 0) for e in data if e.get("type") == "CALL" and e.get("gex", 0) > 0)
     total_put_gex = sum(abs(e.get("gex", 0)) for e in data if e.get("type") == "PUT" and e.get("gex", 0) < 0)
     net_gex = total_call_gex - total_put_gex
+
+    total_call_vex = sum(e.get("vex", 0) for e in data if e.get("type") == "CALL" and e.get("vex", 0) > 0)
+    total_put_vex = sum(abs(e.get("vex", 0)) for e in data if e.get("type") == "PUT" and e.get("vex", 0) < 0)
+    net_vex = total_call_vex - total_put_vex
+
     return {
         "total_call_gex": round(total_call_gex, 2),
         "total_put_gex": round(total_put_gex, 2),
         "net_gex": round(net_gex, 2),
+        "total_call_vex": round(total_call_vex, 2),
+        "total_put_vex": round(total_put_vex, 2),
+        "net_vex": round(net_vex, 2),
     }
 
 
@@ -112,6 +123,7 @@ def parse_option_chain(raw: dict[str, Any], r: float = 0.0, q: float = 0.0,
     put_exp_map = raw.get("putExpDateMap", {})
     _now = datetime.now()
     _fb_index = _build_fallback_index(fallback_greeks)
+    _has_fallback = bool(_fb_index)
 
     for exp_map, option_type in ((call_exp_map, "CALL"), (put_exp_map, "PUT")):
         for exp_key, strikes in exp_map.items():
@@ -124,7 +136,13 @@ def parse_option_chain(raw: dict[str, Any], r: float = 0.0, q: float = 0.0,
                 for opt in options:
                     if opt.get("putCall", "").upper() != option_type:
                         continue
-                    fb = _find_fallback(_fb_index, exp_date, float(opt.get("delta", 0) or 0), option_type)
+                    fb = (
+                        _find_fallback(
+                            _fb_index, exp_date,
+                            float(opt.get("delta", 0) or 0), option_type,
+                        )
+                        if _has_fallback else None
+                    )
                     entry = _extract_option_fields(opt, option_type, strike, exp_date, spot_price, r, q, fallback=fb, _now=_now)
                     if entry:
                         results.append(entry)
