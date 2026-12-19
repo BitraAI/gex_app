@@ -25,7 +25,7 @@ Built with Streamlit, Plotly, NumPy, and the Schwab API.
    - OI/Vol by Strike (grouped bars, toggle OI or Volume)
    - IV by Expiration (bar chart, toggle ATM IV / VRP — ATM IV colored by IV magnitude with RV horizontal line; VRP colored by ±10pp buckets with a Buy Premium → Sell Premium legend)
    - IV by Strike (bar chart, toggle IV / IV Richness (pp) — IV with SSVI fitted smile overlay and Spot/ATM marker; IV Richness (pp) colored by ±5pp buckets with a Cheap → Expensive legend)
-   - Heatmaps + Vol Surface (strike × expiration grid, toggle OI/Volume/VRP, expandable via slider, x-axis locked)
+   - Heatmaps + Vol Surface (strike × expiration grid, toggle OI/Volume/GEX/IV Richness/VRP, expandable via slider, x-axis locked)
    - Strategy Signals (automated trade recommendations from the option chain)
 - **Kronos Price Prediction** — Kronos sampling on 5-minute bars (configurable lookback, default 400 bars) using the Kronos-base model; the forecast table also reports expected return, maximum drawdown and volatility
 - **GEX-Zone Forecast Refresh** — When spot trades into a stable call/put wall range, that ticker's forecast is recomputed automatically (5m, `lookback=256`, `pred_len=4`, `sample_count=1`, `T=1.0`, `top_p=0.9`)
@@ -56,7 +56,7 @@ Built with Streamlit, Plotly, NumPy, and the Schwab API.
         - **Short Puts:** gate `iv_skew > 0` & selected-expiration VRP `> 0`; strike PUT `< spot`, lowest SSVI richness (pp) `> 8`
       - Single-ticker view restricts scoring to the **selected expiration** so displayed VRP is the selected expiration's VRP and the strike is from that expiration.
 - **Automatic Data Filtering:**
-  - **±20 strikes around ATM** applied across all heatmaps (OI, Volume, IV Richness, VRP), positioning charts (OI, Volume), dealer curve (GEX, VEX, CEX), and volatility charts (IV, IV Richness, VRP)
+  - **±20 strikes around ATM** applied across all heatmaps (OI, Volume, GEX, IV Richness, VRP), positioning charts (OI, Volume), dealer curve (GEX, VEX, CEX), and volatility charts (IV, IV Richness, VRP)
   - **Nearest 4 active expirations** with non-zero OI/volume
   - Charts have sliders to control expiration count and are unaffected by sidebar expiration selection
 - **Options Data** — Sortable grid filtered by sidebar expiration selection, with highlighted cells and CSV export (columns: Strike, Call/Put GEX, Net GEX, Call/Put VEX, Call/Put CEX, Call/Put OI, Call/Put Vol, Call/Put Gamma, Call/Put Price, Call/Put Delta, Call/Put IV, SSVI IV, IV (pp), Expirations):

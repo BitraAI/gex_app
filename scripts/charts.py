@@ -11,6 +11,10 @@ TEMPLATE = {
     "grid_color": "#e9eef3",
 }
 
+# Shared red/green scale for the GEX heatmap and the heatmaps that mirror its
+# coloring (Open Interest and Volume).
+GEX_COLORSCALE = "RdYlGn_r"
+
 
 def _add_spot_line(fig: go.Figure, spot: float) -> None:
     """Add the dashed orange spot marker shared by every strike chart."""
@@ -332,6 +336,7 @@ def create_heatmap(
     spot: float | None = None,
     call_wall: float | None = None,
     put_wall: float | None = None,
+    sum_duplicates: bool = False,
 ) -> go.Figure:
     tmpl = TEMPLATE
 
@@ -355,10 +360,25 @@ def create_heatmap(
         if s_idx is not None and e_idx is not None:
             val = entry.get(value_field, 0) or 0
             if np.isfinite(val):
-                z[s_idx, e_idx] = val
+                if sum_duplicates and np.isfinite(z[s_idx, e_idx]):
+                    z[s_idx, e_idx] += val
+                else:
+                    z[s_idx, e_idx] = val
 
-    z_int = np.where(np.isnan(z), 0, z).astype(int)
-    text = np.where(np.isnan(z), "", z_int.astype(str))
+    is_gex = value_field in ("gex", "net_gex")
+    # Open Interest and Volume share the GEX red/green scale (reversed) so the
+    # heatmaps read consistently across the tab.
+    use_gex_scale = is_gex or value_field in ("open_interest", "volume")
+    if is_gex:
+        # GEX can reach millions of dollars per cell; show an abbreviated value
+        # so the grid text stays readable.
+        if z.size:
+            text = np.where(np.isnan(z), "", np.vectorize(lambda v: f"{v / 1e6:+.2f}M")(z))
+        else:
+            text = np.empty(z.shape, dtype=str)
+    else:
+        z_int = np.where(np.isnan(z), 0, z).astype(int)
+        text = np.where(np.isnan(z), "", z_int.astype(str))
 
     fig = go.Figure(data=go.Heatmap(
         z=z,
@@ -366,12 +386,12 @@ def create_heatmap(
         y=strikes,
         text=text,
         texttemplate="%{text}",
-        colorscale="RdYlGn" if value_field in ("gex", "net_gex") else "Viridis",
-        colorbar=dict(title=value_field.replace("_", " ").title()),
+        colorscale=GEX_COLORSCALE if use_gex_scale else "Viridis",
+        colorbar=dict(title="GEX ($)" if is_gex else value_field.replace("_", " ").title()),
         hovertemplate=(
             f"Expiration: %{{x}}<br>"
             f"Strike: %{{y}}<br>"
-            f"{value_field.replace('_', ' ').title()}: %{{z:,.0f}}<br>"
+            f"{'GEX' if is_gex else value_field.replace('_', ' ').title()}: %{{z:,.0f}}<br>"
             "<extra></extra>"
         ),
     ))

@@ -388,11 +388,11 @@ def render_heatmaps():
 
     from scripts.charts import create_heatmap, create_vol_surface_2d
 
-    om = st.radio("Select", ["Open Interest", "Volume", "IV Richness (pp)", "VRP"], horizontal=True, label_visibility="collapsed", key="hm_oi_vol_radio")
+    om = st.radio("Select", ["Open Interest", "Volume", "GEX", "IV Richness (pp)", "VRP"], horizontal=True, label_visibility="collapsed", key="hm_oi_vol_radio")
 
     def _heatmap_slice(slider_key: str) -> list[dict]:
-        """Shared Expirations-slider + chain filtering for all four heatmap
-        branches (previously the same 4-line block was copy-pasted ×4)."""
+        """Shared Expirations-slider + chain filtering for all heatmap
+        branches (previously the same 4-line block was copy-pasted per branch)."""
         mx = st.slider("Expirations", min_value=2, max_value=max(2, len(s.by_exp_all)), value=min(4, len(s.by_exp_all)), key=slider_key)
         ae = set(e["expiration"] for e in s.by_exp_all[:mx]) if mx else set()
         fl = [e for e in s.data if e.get("expiration") in ae] if ae else s.filtered_data
@@ -411,6 +411,17 @@ def render_heatmaps():
             otm = [e for e in _heatmap_slice("hm_v_slider") if is_otm_or_atm(e, s.spot)]
             fig = create_heatmap(otm, "volume", "Volume Heatmap", spot=s.spot, call_wall=s.analytics.get("call_wall"), put_wall=s.analytics.get("put_wall"))
             _render_plotly(fig, "heatmap_v_chart")
+
+    elif om == "GEX":
+        gex_container = st.container()
+        with gex_container:
+            gd = _heatmap_slice("hm_gex_slider")
+            fig = create_heatmap(
+                gd, "gex", "GEX Heatmap", spot=s.spot,
+                call_wall=s.analytics.get("call_wall"), put_wall=s.analytics.get("put_wall"),
+                sum_duplicates=True,
+            )
+            _render_plotly(fig, "heatmap_gex_chart")
 
     elif om == "IV Richness (pp)":
         ir_container = st.container()
