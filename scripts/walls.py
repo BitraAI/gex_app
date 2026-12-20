@@ -1241,6 +1241,7 @@ def render_atm_order_flow_grid():
             _ticker_ana = _ticker_analytics_cache.get(t_upper.split(":")[0]) or {}
             rows[-1]["OI + Vol Support"] = _ticker_ana.get("oi_vol_support")
             rows[-1]["OI + Vol Resistance"] = _ticker_ana.get("oi_vol_resistance")
+            rows[-1]["Gamma Flip"] = _ticker_ana.get("gamma_flip")
             rows[-1]["MTF_Signal"] = _get_gold_signal(t, s.get("client"))
 
     if not rows:
@@ -1256,6 +1257,7 @@ def render_atm_order_flow_grid():
         (r["Ticker"],
          r["Expiration"],
          r["GEX<br>Support"], r["GEX<br>Resistance"],
+         r.get("Gamma Flip"),
          r.get("OI + Vol Support"), r.get("OI + Vol Resistance"),
          r.get("MTF_Signal"),
          r.get("Spot"), r.get("_put_wall"), r.get("_call_wall"),
@@ -1332,6 +1334,7 @@ def render_atm_order_flow_grid():
         ("Expiration", "center", lambda v: html.escape(format_expiration(v)) if v else "", None, None, None),
         ("GEX<br>Support", "right", None, None, None, None),
         ("GEX<br>Resistance", "right", None, None, None, None),
+        ("Gamma Flip", "right", lambda v: f"${v:,.2f}" if v is not None else "", None, None, None),
         ("OI + Vol Support", "right", lambda v: f"${v:,.2f}" if v is not None else "", None, None, None),
         ("OI + Vol Resistance", "right", lambda v: f"${v:,.2f}" if v is not None else "", None, None, None),
         ("MTF_Signal", "center", lambda v: v or "", _gold_signal_colorer, None,
@@ -1368,11 +1371,12 @@ def render_atm_order_flow_grid():
     table_html = (
         '<div class="flow-grid-wrap">'
         '<table class="flow-grid">'
-        # Explicit column widths: equal split across the 8 visible columns.
+        # Explicit column widths: equal split across the 9 visible columns.
         '<colgroup>'
-        '<col style="width:12.5%"><col style="width:12.5%"><col style="width:12.5%">'
-        '<col style="width:12.5%"><col style="width:12.5%">'
-        '<col style="width:12.5%"><col style="width:12.5%"><col style="width:12.5%">'
+        '<col style="width:11.11%"><col style="width:11.11%"><col style="width:11.11%">'
+        '<col style="width:11.11%"><col style="width:11.11%">'
+        '<col style="width:11.11%"><col style="width:11.11%"><col style="width:11.11%">'
+        '<col style="width:11.11%">'
         '</colgroup>'
         f"<thead><tr>{thead}</tr></thead>"
         f"<tbody>{''.join(tbody)}</tbody>"
@@ -1407,13 +1411,12 @@ def render_flow_frag():
             atm_svc._needs_reconnect = True
 
     ensure_atm_streaming(mapped)
-    hcol1, hcol2 = st.columns([6, 4])
+    hcol1, hcol2 = st.columns([7, 3])
     with hcol1:
         st.subheader("Walls")
+        st.markdown("<div style='color:gray; font-size:0.85em; white-space:nowrap;'>Note: GEX Walls can be stale by afternoon – OI updates once per day. Above the gamma flip, walls hold more often; below it, the put wall is a weaker floor</div>", unsafe_allow_html=True)
     with hcol2:
-        st.markdown("<div style='text-align:right; color:gray; font-size:0.85em;'>Note: Open interest is updated once per trading day, so GEX Walls can be stale by afternoon</div>", unsafe_allow_html=True)
-    # Market status indicator at the header row
-    render_market_status()
+        render_market_status()
     # CSS styles for the grid (only need to inject once)
     if "_flow_css_injected" not in s:
         render_flow_legend_and_style()
