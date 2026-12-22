@@ -134,6 +134,128 @@ def create_gex_histogram(
     return fig
 
 
+def _premium_lwc_series(df: Any) -> list[dict[str, Any]]:
+    """Convert a 5m option-candle frame into Call/Put premium points.
+
+    Premium per bar is ``close * volume * 100`` (100-share option
+    multiplier), expressed in $ thousands.  Only regular-session bars
+    (09:30-16:00 ET) from the most recent session in *df* are kept, and the
+    ET wall-clock timestamp is encoded as UTC epoch seconds so Lightweight
+    Charts displays Eastern time (same convention as the Candlestick chart).
+    """
+    if df is None or getattr(df, "empty", True):
+        return []
+    if not {"datetime", "close", "volume"}.issubset(df.columns):
+        return []
+
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+
+    from scripts._utils import is_market_open
+
+    et_tz = ZoneInfo("America/New_York")
+    rows: list[tuple[Any, int, float]] = []
+    for row in df.to_dict("records"):
+        try:
+            raw_ts = row.get("datetime")
+            if hasattr(raw_ts, "timestamp"):
+                ts_ms = float(raw_ts.timestamp()) * 1000.0
+            else:
+                ts_ms = float(raw_ts)
+            close = float(row.get("close") or 0.0)
+            volume = float(row.get("volume") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        if not (np.isfinite(close) and np.isfinite(volume) and np.isfinite(ts_ms)):
+            continue
+        dt_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc)
+        if not is_market_open(dt_utc):
+            continue
+        dt_et = dt_utc.astimezone(et_tz)
+        lwc_time = int(dt_et.replace(tzinfo=timezone.utc).timestamp())
+        premium_k = close * volume * 100.0 / 1e3
+        rows.append((dt_et.date(), lwc_time, premium_k))
+
+    if not rows:
+        return []
+    latest_date = max(date for date, _, _ in rows)
+    by_time = {ts: val for date, ts, val in rows if date == latest_date}
+    return [{"time": ts, "value": by_time[ts]} for ts in sorted(by_time)]
+
+
+def build_call_put_premium_lwc_config(
+    call_df: Any,
+    put_df: Any,
+    height: int = 420,
+) -> list[dict[str, Any]]:
+    """Build the Lightweight Charts v5 config for Call vs Put Premium.
+
+    Both series use the ATM option's 5m bars with premium per bar equal to
+    ``close * volume * 100`` ($ thousands): Call Premium (green) and Put
+    Premium (red).  Only regular-session points from the latest session are
+    plotted.
+    """
+    call_data = _premium_lwc_series(call_df)
+    put_data = _premium_lwc_series(put_df)
+
+    chart = {
+        "layout": {
+            "background": {"type": "solid", "color": TEMPLATE["plot_bgcolor"]},
+            "textColor": TEMPLATE["font_color"],
+            "fontSize": 12,
+        },
+        "grid": {
+            "vertLines": {"color": TEMPLATE["grid_color"]},
+            "horzLines": {"color": TEMPLATE["grid_color"]},
+        },
+        "crosshair": {"mode": 0},
+        "timeScale": {
+            "timeVisible": True,
+            "secondsVisible": False,
+            "borderColor": "#cbd5e1",
+            "rightOffset": 4,
+        },
+        "rightPriceScale": {
+            "borderColor": "#cbd5e1",
+            "scaleMargins": {"top": 0.1, "bottom": 0.1},
+        },
+    }
+    price_format = {"type": "price", "precision": 2, "minMove": 0.01}
+    series = [
+        {
+            "type": "Line",
+            "data": call_data,
+            "options": {
+                "color": "#00cc96",
+                "lineWidth": 2,
+                "title": "Call Premium ($K)",
+                "priceFormat": price_format,
+                "priceLineVisible": True,
+                "lastValueVisible": True,
+                "crosshairMarkerVisible": True,
+            },
+        },
+        {
+            "type": "Line",
+            "data": put_data,
+            "options": {
+                "color": "#ef553b",
+                "lineWidth": 2,
+                "title": "Put Premium ($K)",
+                "priceFormat": price_format,
+                "priceLineVisible": True,
+                "lastValueVisible": True,
+                "crosshairMarkerVisible": True,
+            },
+        },
+    ]
+    return [{
+        "chart": chart,
+        "series": series,
+        "height": height,
+    }]
+
+
 def create_gex_by_expiration(
     by_exp: list[dict[str, Any]],
     max_exps: Optional[int] = None,

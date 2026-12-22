@@ -330,6 +330,7 @@ def _extract_option_fields(
             "strike": strike,
             "expiration": expiration,
             "type": option_type,
+            "symbol": opt.get("symbol") or "",
             "gamma": gamma,
             "delta": delta or 0.0,
             "vega": vega or 0.0,

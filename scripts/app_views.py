@@ -17,7 +17,10 @@ from scripts.calculations import aggregate_by_strike
 from scripts.analytics import _filter_strikes_near_atm
 from scripts.signals import _tte_from_dtes
 from scripts.option_streaming_service import (_normalize_display_symbol,
-                                              _save_ticker_list)
+                                              _save_ticker_list,
+                                              _get_stream_symbol,
+                                              _index_option_root,
+                                              _make_option_symbol)
 from scripts.app_data import sync_index_poller, fetch_data
 
 
@@ -186,6 +189,137 @@ def render_metrics_frag():
         render_metrics(s.analytics, spot, s.last_refresh, rv=s.get("underlying_20d_rv", 0.0), iv_rank=iv_rank)
 
 
+def _premium_occ_symbol(
+    entry: dict | None,
+    option_type: str,
+    expiration: str,
+    strike: float,
+    display_symbol: str,
+) -> str | None:
+    """OCC option symbol for a chain contract, constructing it if the chain
+    entry does not carry the broker ``symbol`` field."""
+    if entry and entry.get("symbol"):
+        return str(entry["symbol"])
+    try:
+        norm = _normalize_display_symbol(display_symbol)
+        stream_sym = _get_stream_symbol(norm)
+        root = (_index_option_root(norm, expiration)
+                if stream_sym != norm else stream_sym)
+        if not root:
+            return None
+        yymmdd = expiration[2:4] + expiration[5:7] + expiration[8:10]
+        cp = "C" if option_type.upper() == "CALL" else "P"
+        return _make_option_symbol(root, yymmdd, cp, float(strike))
+    except Exception:
+        return None
+
+
+def _premium_atm_contracts(s) -> tuple[str, float, str | None, str | None] | None:
+    """Pick the ATM strike for the selected/front expiration and return
+    ``(expiration, atm_strike, call_symbol, put_symbol)``."""
+    data = s.get("data") or []
+    try:
+        spot = float(s.get("spot") or 0.0)
+    except (TypeError, ValueError):
+        spot = 0.0
+    if not data or spot <= 0:
+        return None
+
+    exps = sorted({e["expiration"] for e in data if e.get("expiration")})
+    if not exps:
+        return None
+    selected = _normalize_sel_exp(s.get("selected_expiration"))
+    exp = next((e for e in selected if e in exps), exps[0])
+
+    contracts = [e for e in data if e.get("expiration") == exp and e.get("strike") is not None]
+    if not contracts:
+        return None
+    strikes = sorted({float(e["strike"]) for e in contracts})
+    atm = min(strikes, key=lambda k: abs(k - spot))
+    call_entry = next(
+        (e for e in contracts
+         if str(e.get("type", "")).upper() == "CALL" and float(e["strike"]) == atm),
+        None,
+    )
+    put_entry = next(
+        (e for e in contracts
+         if str(e.get("type", "")).upper() == "PUT" and float(e["strike"]) == atm),
+        None,
+    )
+    symbol = s.get("symbol", "")
+    call_sym = _premium_occ_symbol(call_entry, "CALL", exp, atm, symbol)
+    put_sym = _premium_occ_symbol(put_entry, "PUT", exp, atm, symbol)
+    return exp, atm, call_sym, put_sym
+
+
+@st.fragment(run_every=60)
+def _render_call_put_premium_frag():
+    """Call vs Put Premium line chart from the ATM contracts' 5m bars."""
+    s = st.session_state
+    if not s.get("strikes"):
+        return
+
+    resolved = _premium_atm_contracts(s)
+    if resolved is None:
+        st.info("No ATM option contracts available for Call vs Put Premium.")
+        return
+    exp, atm, call_sym, put_sym = resolved
+    if not call_sym or not put_sym:
+        st.info("Could not resolve the ATM call/put option symbols.")
+        return
+
+    client = s.get("client")
+    if client is None:
+        st.info("Client not initialized — refresh the ticker first.")
+        return
+
+    from scripts.client import fetch_price_history_intraday
+    from scripts.walls import run_async
+
+    try:
+        call_rows = run_async(fetch_price_history_intraday(client, call_sym, "5m"))
+        put_rows = run_async(fetch_price_history_intraday(client, put_sym, "5m"))
+    except Exception:
+        call_rows = put_rows = []
+    if not call_rows and not put_rows:
+        st.info(
+            f"No 5m option bars available yet for ATM {atm:g} {exp} "
+            f"({call_sym.strip()} / {put_sym.strip()})."
+        )
+        return
+
+    import pandas as pd
+
+    call_df = pd.DataFrame(call_rows)
+    put_df = pd.DataFrame(put_rows)
+
+    st.markdown(
+        '<div style="display:flex;align-items:center;gap:16px;margin:0 0 8px 0;">'
+        '<span style="font-size:1rem;font-weight:600;">Call vs Put Premium (5m)</span>'
+        '<span style="display:inline-flex;align-items:center;gap:6px;font-size:0.85rem;">'
+        '<span style="width:16px;border-top:2px solid #00cc96;display:inline-block;"></span>'
+        'Call Premium</span>'
+        '<span style="display:inline-flex;align-items:center;gap:6px;font-size:0.85rem;">'
+        '<span style="width:16px;border-top:2px solid #ef553b;display:inline-block;"></span>'
+        'Put Premium</span>'
+        '<span style="color:#64748b;font-size:0.8rem;">'
+        f'ATM {atm:g} · Exp: {exp} · close × volume × 100 ($K)</span>'
+        '</div>',
+        unsafe_allow_html=True,
+    )
+
+    from lightweight_charts_v5 import lightweight_charts_v5_component
+    from scripts.charts import build_call_put_premium_lwc_config
+    charts = build_call_put_premium_lwc_config(call_df, put_df)
+    lightweight_charts_v5_component(
+        name="Call vs Put Premium (5m)",
+        charts=charts,
+        height=420,
+        zoom_level=120,
+        key="call_put_premium_lwc_chart",
+    )
+
+
 def render_market_structure():
     s = st.session_state
     if not s.get("strikes"):
@@ -197,7 +331,7 @@ def render_market_structure():
 
     ms_view = st.radio(
         "View",
-        ["GEX by Strike", "GEX by Expiration", "Gamma Surface", "Dealer Curve"],
+        ["GEX by Strike", "GEX by Expiration", "Call vs Put Premium", "Gamma Surface", "Dealer Curve"],
         horizontal=True, label_visibility="collapsed",
     )
 
@@ -212,6 +346,8 @@ def render_market_structure():
             mx = st.slider("Expirations", min_value=2, max_value=max(2, len(s.by_exp_all)), value=min(4, len(s.by_exp_all)), key="gex_exp_slider")
             fig = create_gex_by_expiration(s.by_exp_all, max_exps=mx, )
             _render_plotly(fig, "gex_by_exp")
+        elif ms_view == "Call vs Put Premium":
+            _render_call_put_premium_frag()
         elif ms_view == "Gamma Surface":
             from scripts.charts import create_gamma_surface
             fig = create_gamma_surface(s.filtered_data, )
@@ -415,9 +551,9 @@ def render_heatmaps():
     elif om == "GEX":
         gex_container = st.container()
         with gex_container:
-            gd = _heatmap_slice("hm_gex_slider")
+            otm = [e for e in _heatmap_slice("hm_gex_slider") if is_otm_or_atm(e, s.spot)]
             fig = create_heatmap(
-                gd, "gex", "GEX Heatmap", spot=s.spot,
+                otm, "gex", "GEX Heatmap", spot=s.spot,
                 call_wall=s.analytics.get("call_wall"), put_wall=s.analytics.get("put_wall"),
                 sum_duplicates=True,
             )

@@ -69,6 +69,23 @@ def _wall_is_stable(display_key: str, side: str) -> bool:
         and st_.get(f"{_key}_count", 0) >= _WALL_STABLE_REFRESHES
     )
 
+
+def get_strike_increment(display_key: str) -> float | None:
+    """Chain-derived strike increment for a ticker, when known.
+
+    Populated by the wall refresh paths from the option chain's strikes.
+    Callers (e.g. Telegram wall-zone alerts) use it for spacing-relative
+    zones and ATM offsets, falling back to ``get_strike_spacing(spot)``
+    when the chain has not been seen yet.
+    """
+    if not display_key:
+        return None
+    key = _normalize_display_symbol(display_key)
+    inc = _strike_inc.get(key)
+    if inc is None:
+        inc = _strike_inc.get(display_key)
+    return inc
+
 logger = logging.getLogger(__name__)
 
 _FETCH_RETRIES = TICKER_RETRY_COUNT
@@ -89,6 +106,7 @@ MTF_LOAD_TIMEFRAMES = ("15m", "4h")
 # the most expensive pandas_ta call, so the 4h/daily frames skip it and the
 # 15m frame skips EMA(200).
 MTF_FRAME_INDICATORS = {
+    "1m": ("rsi",),
     "15m": ("rsi", "adx"),
     "4h": ("ema_200",),
     "1D": ("ema_200",),
@@ -1044,6 +1062,7 @@ async def _recompute_symbol(display_key: str, client, loop, atm_svc=None) -> Non
             "atm_iv": analytics.get("atm_iv"),
             "rv": rv,
             "iv_rank": iv_rank,
+            "gamma_flip": analytics.get("gamma_flip"),
             "oi_vol_support": analytics.get("oi_vol_support"),
             "oi_vol_resistance": analytics.get("oi_vol_resistance"),
         }
@@ -1433,11 +1452,12 @@ def render_flow_frag():
 
 
 def _maybe_send_mtf_telegram_alerts() -> None:
-    """Dispatch the multi-timeframe signal scan for the tracked tickers.
+    """Dispatch the Telegram alert scan for the tracked tickers.
 
     ``telegram_alerts.maybe_send_mtf_alerts`` owns the throttling and the
     worker thread; this wrapper only checks that Telegram is configured and
-    snapshots the current ticker list / client.
+    snapshots the current ticker list / client.  The same scan evaluates the
+    MTF BUY/SELL rules and the GEX wall-zone BUY CALL / BUY PUT rules.
     """
     try:
         from scripts import config

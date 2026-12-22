@@ -99,10 +99,17 @@ same logic as the grid.
 
 ## Telegram alerts
 
-The only Telegram alert path runs `_maybe_send_mtf_telegram_alerts()` on the
-same fragment. It is throttled to one background scan every 5 minutes and
-evaluates the 15m/4h `gold_trading_signal()` for every ticker in
-`ticker_list`; it does not depend on Kronos or GEX walls (see `TELEGRAM.md`).
+`_maybe_send_mtf_telegram_alerts()` runs on the same fragment. It is
+throttled to one background scan every 5 minutes and evaluates two rule sets
+for every ticker in `ticker_list` (independent of Kronos):
+
+- **GEX wall-zone alerts** — spot within `strike_spacing / 4` of the Put or
+  Call wall, gated by 1m RSI: `RSI < 30` for BUY CALL, `RSI > 70` for BUY PUT.
+  Sent under the **GEX Wall Alerts** header.
+- **MTF signal alerts** — 15m/4h `gold_trading_signal()`.  Sent under the
+  **MTF Signal Alerts** header.
+
+See `TELEGRAM.md` for the exact conditions and message format.
 
 ## Refresh cadence
 
@@ -114,7 +121,7 @@ evaluates the 15m/4h `gold_trading_signal()` for every ticker in
 | Wall recompute | Hybrid: when spot moves ≥ half a strike, or at most every 180 s in quiet markets, with a 30 s hard floor per ticker. |
 | Full analytics recompute | Every 300 s (`_WALL_FULL_RECOMPUTE_INTERVAL`). |
 | `MTF_Signal` column | Per-ticker result cached for 60 s (`_GOLD_SIGNAL_REFRESH_SECS`); stale 15m/4h caches refresh through `fetch_candles_smart()` when a client is available. |
-| MTF Telegram signal scan | Background worker launched at most once every 300 s (`MTF_SCAN_INTERVAL_SECS`) for every ticker in `ticker_list`; candle refreshes happen off the UI thread. |
+| MTF + wall-zone Telegram scan | Background worker launched at most once every 300 s (`MTF_SCAN_INTERVAL_SECS`) for every ticker in `ticker_list`; candle refreshes happen off the UI thread. |
 | Dead-feed watchdog | If no option tick arrives for 60 s while the market is open, the feed is marked stale and reconnection is forced (`FLOW_WATCHDOG_STALE_SECONDS`). |
 
 `update_flow_cache()` runs each tick to keep `flow_cache` and spot data

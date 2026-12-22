@@ -1,17 +1,28 @@
-"""Telegram alerts: multi-timeframe BUY/SELL signals.
+"""Telegram alerts: GEX wall-zone BUY signals + multi-timeframe BUY/SELL signals.
 
-Every MTF_SCAN_INTERVAL_SECS (5 min) during market hours,
-gold_trading_signal() scans every ticker in ticker_list for:
+Every MTF_SCAN_INTERVAL_SECS (5 min) during market hours, one scan pass
+over ticker_list evaluates two independent rule sets:
 
-  BUY  = 4h close > EMA200  AND 15m ADX > 20 AND 15m RSI > 55
-         AND 15m close breaks the prior 20-bar high
-  SELL = 4h close < EMA200  AND 15m ADX > 20 AND 15m RSI < 45
-         AND 15m close breaks the prior 20-bar low
+1. GEX wall-zone alerts (live spot vs. a GEX wall, zone width =
+   strike spacing / 4, gated by 1m RSI):
 
-Signals are deduplicated per ticker and sent under the
-"MTF Signal Alerts" header on a background worker thread.  BUY alerts
-recommend BUY CALL at ``atm_strike + spacing`` and SELL alerts recommend
-BUY PUT at ``atm_strike - spacing``.
+   BUY CALL = put_wall  < spot < put_wall  + spacing/4  AND 1m RSI < 30
+   BUY PUT  = put_wall  > spot > put_wall  - spacing/4  AND 1m RSI > 70
+   BUY PUT  = call_wall > spot > call_wall - spacing/4  AND 1m RSI > 70
+   BUY CALL = call_wall < spot < call_wall + spacing/4  AND 1m RSI < 30
+
+2. Multi-timeframe signal alerts, via gold_trading_signal():
+
+   BUY  = 4h close > EMA200  AND 15m ADX > 20 AND 15m RSI > 55
+          AND 15m close breaks the prior 20-bar high
+   SELL = 4h close < EMA200  AND 15m ADX > 20 AND 15m RSI < 45
+          AND 15m close breaks the prior 20-bar low
+
+Both rule sets are deduplicated per ticker and sent on a background worker
+thread under separate "GEX Wall Alerts" and "MTF Signal Alerts" headers.
+Wall-zone alerts recommend both BUY CALL and BUY PUT at the ATM strike;
+MTF BUY alerts recommend BUY CALL at ``atm_strike + spacing`` and MTF SELL
+alerts BUY PUT at ``atm_strike - spacing``.
 """
 
 from datetime import datetime
@@ -33,6 +44,7 @@ from scripts.walls import (
     MTF_LOAD_TIMEFRAMES,
     _data_symbol,
     _load_signal_frame,
+    get_strike_increment,
     gold_trading_signal,
 )
 from scripts.option_streaming_service import (
@@ -61,6 +73,19 @@ _mtf_last_signal: dict[str, str] = {}
 _mtf_scan_thread: threading.Thread | None = None
 _mtf_last_scan_started = 0.0
 
+# --- GEX wall-zone alerts ---------------------------------------------------
+# Spot sitting within spacing/4 of a GEX wall, confirmed by the direction of
+# the latest 15m candle.  State holds the last alerted signal ("BUY CALL" /
+# "BUY PUT") per ticker so a live setup alerts once and re-alerts only after
+# the condition goes inactive.
+WALL_ALERT_HEADER = "GEX Wall Alerts"
+WALL_ALERT_ZONE_FRACTION = 0.25  # zone width = strike spacing / 4
+WALL_ALERT_RSI_TIMEFRAME = "1m"  # RSI gate timeframe for wall-zone alerts
+WALL_ALERT_RSI_OVERBOUGHT = 70.0  # BUY PUT needs 1m RSI > 70
+WALL_ALERT_RSI_OVERSOLD = 30.0    # BUY CALL needs 1m RSI < 30
+_wall_state_lock = threading.Lock()
+_wall_last_signal: dict[str, str] = {}
+
 
 # ---------------------------------------------------------------------------
 # Multi-timeframe (15m / 4h) signal alerts
@@ -79,6 +104,21 @@ def _mtf_state_set(symbol: str, signal: str) -> None:
 def _mtf_state_clear(symbol: str) -> None:
     with _mtf_state_lock:
         _mtf_last_signal.pop(symbol, None)
+
+
+def _wall_state_get(symbol: str) -> str | None:
+    with _wall_state_lock:
+        return _wall_last_signal.get(symbol)
+
+
+def _wall_state_set(symbol: str, signal: str) -> None:
+    with _wall_state_lock:
+        _wall_last_signal[symbol] = signal
+
+
+def _wall_state_clear(symbol: str) -> None:
+    with _wall_state_lock:
+        _wall_last_signal.pop(symbol, None)
 
 
 def _fetch_option_mark(
@@ -136,24 +176,197 @@ def _fetch_option_mark(
         return None
 
 
-def generate_mtf_telegram_alerts(
+def _exp_part(expiration) -> str:
+    """' | Exp: MM-DD' for a YYYY-MM-DD expiration, or '' when unavailable."""
+    if not expiration:
+        return ""
+    try:
+        exp_mmdd = datetime.strptime(
+            str(expiration)[:10], "%Y-%m-%d"
+        ).strftime("%m-%d")
+        return f" | Exp: {exp_mmdd}"
+    except (TypeError, ValueError):
+        return ""
+
+
+def _wall_context_str(put_wall, call_wall) -> str:
+    """' | Support: X | Resistance: Y' for whichever walls are known."""
+    wall_parts: list[str] = []
+    if put_wall is not None:
+        try:
+            wall_parts.append(f"Support: {float(put_wall):g}")
+        except (TypeError, ValueError):
+            pass
+    if call_wall is not None:
+        try:
+            wall_parts.append(f"Resistance: {float(call_wall):g}")
+        except (TypeError, ValueError):
+            pass
+    return f" | {' | '.join(wall_parts)}" if wall_parts else ""
+
+
+def _option_recommendation(
+    display: str,
+    signal: str,
+    atm_strike: float | None,
+    spacing: float,
+    client,
+    atm_svc,
+    use_offset: bool = True,
+) -> str:
+    """Formatted option leg for *signal* ('BUY CALL' / 'BUY PUT').
+
+    With *use_offset* (MTF alerts) BUY CALL targets ``atm_strike + spacing``
+    on the call side and BUY PUT targets ``atm_strike - spacing`` on the put
+    side.  Without it (wall-zone alerts) both target the ATM strike itself.
+    The mark for that exact strike is quoted via REST and falls back to
+    ``N/A``.
+    """
+    if atm_strike is None:
+        return ""
+    if signal == "BUY CALL":
+        target_strike = atm_strike + spacing if use_offset else atm_strike
+        option_type, option_label = "C", "BUY CALL"
+    elif signal == "BUY PUT":
+        target_strike = atm_strike - spacing if use_offset else atm_strike
+        option_type, option_label = "P", "BUY PUT"
+    else:
+        return ""
+    target_price = _fetch_option_mark(
+        display, option_type, target_strike, client, atm_svc
+    )
+    if target_price is not None:
+        return f" | {option_label} {target_strike:g} @ {float(target_price):.2f}"
+    return f" | {option_label} {target_strike:g} @ N/A"
+
+
+def _wall_zone_spacing(display: str, spot: float) -> float:
+    """Strike spacing for the wall-zone width and ATM offsets.
+
+    Uses the ticker's chain-derived strike increment when the wall refresh
+    has seen the chain (same source as the grid's Spot-cell zone coloring),
+    falling back to the price-bucket heuristic from ``get_strike_spacing``.
+    """
+    try:
+        inc = get_strike_increment(display)
+    except Exception:
+        inc = None
+    if inc:
+        try:
+            inc = float(inc)
+            if inc > 0:
+                return inc
+        except (TypeError, ValueError):
+            pass
+    return get_strike_spacing(float(spot)) if spot > 0 else 0.0
+
+
+def _wall_zone_signal(
+    spot: float | None,
+    put_wall: float | None,
+    call_wall: float | None,
+    spacing: float | None,
+    rsi: float | None,
+) -> tuple[bool, str | None]:
+    """Evaluate the four GEX wall-zone BUY rules.
+
+    Returns ``(evaluated, signal)``.  ``evaluated`` is False when inputs are
+    missing (no spot yet, no wall data, no strike spacing, or no 1m RSI) so
+    the caller can keep its dedup state and avoid re-alerting after a
+    transient data gap.  ``signal`` is ``"BUY CALL"``, ``"BUY PUT"`` or None.
+
+    Zone width is ``spacing / 4``; the 1m RSI gates direction:
+
+    * put_wall  < spot < put_wall  + zone  and RSI < 30 -> BUY CALL
+    * put_wall  > spot > put_wall  - zone  and RSI > 70 -> BUY PUT
+    * call_wall > spot > call_wall - zone  and RSI > 70 -> BUY PUT
+    * call_wall < spot < call_wall + zone  and RSI < 30 -> BUY CALL
+    """
+    if spot is None or pd.isna(spot) or spot <= 0:
+        return False, None
+    if spacing is None or spacing <= 0:
+        return False, None
+    if put_wall is None and call_wall is None:
+        return False, None
+    if rsi is None or pd.isna(rsi):
+        return False, None
+    try:
+        spot_f = float(spot)
+        rsi_f = float(rsi)
+    except (TypeError, ValueError):
+        return False, None
+    zone = float(spacing) * WALL_ALERT_ZONE_FRACTION
+    try:
+        if put_wall is not None:
+            pw = float(put_wall)
+            if pw < spot_f < pw + zone:
+                return True, (
+                    "BUY CALL" if rsi_f < WALL_ALERT_RSI_OVERSOLD else None
+                )
+            if pw > spot_f > pw - zone:
+                return True, (
+                    "BUY PUT" if rsi_f > WALL_ALERT_RSI_OVERBOUGHT else None
+                )
+        if call_wall is not None:
+            cw = float(call_wall)
+            if cw > spot_f > cw - zone:
+                return True, (
+                    "BUY PUT" if rsi_f > WALL_ALERT_RSI_OVERBOUGHT else None
+                )
+            if cw < spot_f < cw + zone:
+                return True, (
+                    "BUY CALL" if rsi_f < WALL_ALERT_RSI_OVERSOLD else None
+                )
+    except (TypeError, ValueError):
+        return False, None
+    return True, None
+
+
+def _format_wall_alert(
+    display: str,
+    signal: str,
+    spot: float,
+    put_wall: float | None,
+    call_wall: float | None,
+    atm_strike: float | None,
+    spacing: float,
+    expiration,
+    client,
+    atm_svc,
+) -> str:
+    """One formatted GEX wall-zone alert line."""
+    emoji = "🟢" if signal == "BUY CALL" else "🔴"
+    option_str = _option_recommendation(
+        display, signal, atm_strike, spacing, client, atm_svc,
+        use_offset=False,
+    )
+    wall_str = _wall_context_str(put_wall, call_wall)
+    exp_part = _exp_part(expiration)
+    return (
+        f"{emoji} {display} | {float(spot):.2f}"
+        f"{option_str}{exp_part}{wall_str}"
+    )
+
+
+def generate_telegram_alerts(
     tickers: list[str] | None = None,
     client=None,
     atm_svc=None,
-) -> list[str]:
-    """Evaluate the multi-timeframe signal for every tracked ticker.
+) -> dict[str, list[str]]:
+    """Evaluate both alert rule sets for every tracked ticker.
 
-    Returns one formatted alert per ticker whose signal changed and is
-    currently BUY/SELL.  Alerts are suppressed while the same signal
-    remains active; a flat (None) signal clears the dedup so a later
-    re-trigger alerts again.
+    Returns ``{"mtf": [...], "wall": [...]}`` with one formatted line per
+    ticker whose signal is newly active.  Each rule set is deduplicated
+    independently; a setup that stops matching clears its dedup state so a
+    later re-trigger alerts again.
 
     *atm_svc* is the ATM option service used for the GEX / ATM-strike /
     wall context.  It must be passed in when this runs on the scan worker
     thread, because ``st.session_state`` is not available there.
     """
+    result: dict[str, list[str]] = {"mtf": [], "wall": []}
     if not is_market_open():
-        return []
+        return result
 
     if tickers is None:
         try:
@@ -179,7 +392,6 @@ def generate_mtf_telegram_alerts(
             seen.add(display)
             ordered.append((display, _data_symbol(ticker)))
 
-    alerts: list[str] = []
     for display, data_symbol in ordered:
         try:
             frames = {
@@ -187,32 +399,10 @@ def generate_mtf_telegram_alerts(
                 for tf in MTF_LOAD_TIMEFRAMES
             }
             df_15m, df_4h = frames["15m"], frames["4h"]
+            df_rsi = _load_signal_frame(
+                data_symbol, WALL_ALERT_RSI_TIMEFRAME, client
+            )
             df_1h = pd.DataFrame()  # signature compatibility; rule set unused
-
-            # Distinguish "no signal" from "could not evaluate": a transient
-            # data gap must not clear the dedup state and trigger a duplicate
-            # alert once the data comes back.
-            if df_15m.empty or df_4h.empty or len(df_15m) < MTF_BREAKOUT_BARS + 2:
-                continue
-            last_15m = df_15m.iloc[-1]
-            last_4h = df_4h.iloc[-1]
-            if any(
-                pd.isna(v)
-                for v in (
-                    last_15m.get("adx"),
-                    last_15m.get("rsi"),
-                    last_4h.get("ema_200"),
-                    last_4h.get("close"),
-                )
-            ):
-                continue
-
-            signal = gold_trading_signal(df_15m, df_1h, df_4h)
-            if signal is None:
-                _mtf_state_clear(display)
-                continue
-            if _mtf_state_get(display) == signal:
-                continue
 
             # Context fields: net GEX, ATM strike/premium, and GEX walls.
             # The snapshot is read through the service passed in from the
@@ -241,12 +431,86 @@ def generate_mtf_telegram_alerts(
                         gex_emoji = "⚪"
 
             # Fall back to the signal bar's close when the live snapshot has
-            # no spot yet, so the ATM strike is still appended.
+            # no spot yet, so alerts still carry a spot/ATM strike.
             if not spot:
-                try:
-                    spot = float(last_15m["close"])
-                except (TypeError, ValueError):
-                    spot = 0.0
+                for fallback_frame in (df_15m, df_rsi):
+                    if fallback_frame.empty:
+                        continue
+                    try:
+                        spot = float(fallback_frame.iloc[-1]["close"])
+                    except (TypeError, ValueError, KeyError):
+                        spot = 0.0
+                    if spot:
+                        break
+
+            # --- GEX wall-zone alerts -------------------------------------
+            # Live spot inside spacing/4 of a put/call wall, gated by the 1m
+            # RSI (oversold < 30 for BUY CALL, overbought > 70 for BUY PUT).
+            # Both BUY CALL and BUY PUT target the ATM strike at its own mark.
+            wall_spacing = (
+                _wall_zone_spacing(display, float(spot)) if spot > 0 else 0.0
+            )
+            wall_rsi = (
+                df_rsi.iloc[-1].get("rsi") if not df_rsi.empty else None
+            )
+            wall_evaluated, wall_signal = _wall_zone_signal(
+                spot=spot,
+                put_wall=put_wall,
+                call_wall=call_wall,
+                spacing=wall_spacing,
+                rsi=wall_rsi,
+            )
+            if not wall_evaluated:
+                pass  # data gap: keep dedup state, never re-alert spuriously
+            elif wall_signal is None:
+                _wall_state_clear(display)
+            elif _wall_state_get(display) != wall_signal:
+                wall_atm = (
+                    round(float(spot) / wall_spacing) * wall_spacing
+                    if wall_spacing > 0 else None
+                )
+                wall_alert = _format_wall_alert(
+                    display=display,
+                    signal=wall_signal,
+                    spot=float(spot),
+                    put_wall=put_wall,
+                    call_wall=call_wall,
+                    atm_strike=wall_atm,
+                    spacing=wall_spacing,
+                    expiration=expiration,
+                    client=client,
+                    atm_svc=atm_svc,
+                )
+                result["wall"].append(wall_alert)
+                _wall_state_set(display, wall_signal)
+                logger.info("WALL TELEGRAM ALERT generated: %s", wall_alert)
+
+            # --- Multi-timeframe signal alerts ----------------------------
+            # Distinguish "no signal" from "could not evaluate": a transient
+            # data gap must not clear the dedup state and trigger a duplicate
+            # alert once the data comes back.
+            if df_15m.empty or df_4h.empty or len(df_15m) < MTF_BREAKOUT_BARS + 2:
+                continue
+            last_15m = df_15m.iloc[-1]
+            last_4h = df_4h.iloc[-1]
+            if any(
+                pd.isna(v)
+                for v in (
+                    last_15m.get("adx"),
+                    last_15m.get("rsi"),
+                    last_4h.get("ema_200"),
+                    last_4h.get("close"),
+                )
+            ):
+                continue
+
+            signal = gold_trading_signal(df_15m, df_1h, df_4h)
+            if signal is None:
+                _mtf_state_clear(display)
+                continue
+            if _mtf_state_get(display) == signal:
+                continue
+
             if spot > 0:
                 try:
                     atm_strike = calculate_atm_strike(float(spot))
@@ -261,62 +525,51 @@ def generate_mtf_telegram_alerts(
             option_str = ""
             if atm_strike is not None:
                 spacing = get_strike_spacing(float(spot)) if spot > 0 else 0.0
-                if signal == "BUY":
-                    target_strike = atm_strike + spacing
-                    option_type, option_label = "C", "BUY CALL"
-                else:
-                    target_strike = atm_strike - spacing
-                    option_type, option_label = "P", "BUY PUT"
-                target_price = _fetch_option_mark(
-                    display, option_type, target_strike, client, atm_svc
+                option_str = _option_recommendation(
+                    display,
+                    "BUY CALL" if signal == "BUY" else "BUY PUT",
+                    atm_strike,
+                    spacing,
+                    client,
+                    atm_svc,
                 )
-                if target_price is not None:
-                    option_str = f" | {option_label} {target_strike:g} @ {float(target_price):.2f}"
-                else:
-                    option_str = f" | {option_label} {target_strike:g} @ N/A"
-            wall_parts: list[str] = []
-            if put_wall is not None:
-                try:
-                    wall_parts.append(f"Support: {float(put_wall):g}")
-                except (TypeError, ValueError):
-                    pass
-            if call_wall is not None:
-                try:
-                    wall_parts.append(f"Resistance: {float(call_wall):g}")
-                except (TypeError, ValueError):
-                    pass
-            wall_str = f" | {' | '.join(wall_parts)}" if wall_parts else ""
-            exp_part = ""
-            if expiration:
-                try:
-                    exp_mmdd = datetime.strptime(
-                        str(expiration)[:10], "%Y-%m-%d"
-                    ).strftime("%m-%d")
-                    exp_part = f" | Exp: {exp_mmdd}"
-                except (TypeError, ValueError):
-                    pass
+            wall_str = _wall_context_str(put_wall, call_wall)
+            exp_part = _exp_part(expiration)
             alert = (
                 f"{emoji} {display} | MTF {signal} | {float(last_15m['close']):.2f} | "
                 f"ADX {float(last_15m['adx']):.1f} | RSI {float(last_15m['rsi']):.1f} | "
                 f"4H {trend} EMA200{gex_part}{option_str}{wall_str}{exp_part}"
             )
-            alerts.append(alert)
+            result["mtf"].append(alert)
             _mtf_state_set(display, signal)
             logger.info("MTF TELEGRAM ALERT generated: %s", alert)
         except Exception:
-            logger.exception("MTF signal evaluation failed for %s", display)
+            logger.exception("Telegram signal evaluation failed for %s", display)
 
-    return alerts
+    return result
+
+
+def generate_mtf_telegram_alerts(
+    tickers: list[str] | None = None,
+    client=None,
+    atm_svc=None,
+) -> list[str]:
+    """MTF-only view of :func:`generate_telegram_alerts` (compat wrapper)."""
+    return generate_telegram_alerts(
+        tickers=tickers, client=client, atm_svc=atm_svc
+    )["mtf"]
 
 
 def _mtf_scan_worker(tickers: list[str], client, atm_svc=None) -> None:
     global _mtf_scan_thread
     try:
-        alerts = generate_mtf_telegram_alerts(
+        alerts = generate_telegram_alerts(
             tickers=tickers, client=client, atm_svc=atm_svc
         )
-        if alerts:
-            send_mtf_alerts(alerts)
+        if alerts["mtf"]:
+            send_mtf_alerts(alerts["mtf"])
+        if alerts["wall"]:
+            send_wall_zone_alerts(alerts["wall"])
     except Exception:
         logger.exception("MTF Telegram signal scan failed")
     finally:
@@ -329,13 +582,17 @@ def maybe_send_mtf_alerts(
     client=None,
     atm_svc=None,
 ) -> None:
-    """Start a throttled background scan for the multi-timeframe signal.
+    """Start a throttled background scan for the Telegram alert rules.
 
     Safe to call on every UI tick: it only launches one worker every
     ``MTF_SCAN_INTERVAL_SECS`` and never blocks the calling fragment.
 
+    The worker evaluates the GEX wall-zone BUY CALL / BUY PUT rules and the
+    multi-timeframe BUY/SELL signal, sending each under its own header.
+
     *atm_svc* should be supplied from the Streamlit script thread so the
-    worker can append GEX, the ATM strike and the GEX walls to each alert.
+    worker can read live spot, the ATM strike and the GEX walls for each
+    alert.
     """
     global _mtf_scan_thread, _mtf_last_scan_started
 
@@ -424,18 +681,28 @@ def _send_telegram_message(title: str, alerts: list[str]) -> bool:
         return False
 
 
-def send_mtf_alerts(alerts: list[str]) -> bool:
-    """Send multi-timeframe BUY/SELL alerts to Telegram.
-
-    Signals are chunked so a large watchlist can never exceed Telegram's
-    4,096-character message limit.
-    """
+def _send_alerts_in_chunks(title: str, alerts: list[str]) -> bool:
+    """Send *alerts* under *title* in chunks of 20 lines per message."""
     if not alerts:
         return False
     chunk_size = 20
     sent_any = False
     for start in range(0, len(alerts), chunk_size):
         sent_any = _send_telegram_message(
-            "MTF Signal Alerts", alerts[start:start + chunk_size]
+            title, alerts[start:start + chunk_size]
         ) or sent_any
     return sent_any
+
+
+def send_mtf_alerts(alerts: list[str]) -> bool:
+    """Send multi-timeframe BUY/SELL alerts to Telegram.
+
+    Signals are chunked so a large watchlist can never exceed Telegram's
+    4,096-character message limit.
+    """
+    return _send_alerts_in_chunks("MTF Signal Alerts", alerts)
+
+
+def send_wall_zone_alerts(alerts: list[str]) -> bool:
+    """Send GEX wall-zone BUY CALL / BUY PUT alerts to Telegram."""
+    return _send_alerts_in_chunks(WALL_ALERT_HEADER, alerts)

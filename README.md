@@ -20,6 +20,7 @@ Built with Streamlit, Plotly, NumPy, and the Schwab API.
 - **10 Interactive Charts:**
    - GEX by Strike (bar chart with Call/Put Wall, Gamma Flip overlays)
    - GEX by Expiration (stacked bar by expiration cycle, expandable via slider)
+   - Call vs Put Premium (5m Lightweight Charts v5 line chart of ATM Call and Put option premium — `close × volume × 100` from each ATM contract's 5m bars, in $K, latest regular session; uses the selected expiration or front expiration)
    - 3D Gamma Surface (strike × expiration × GEX, expandable via slider)
    - Dealer Curve (cumulative GEX/VEX/CEX across strikes, with Spot/Call Wall/Put Wall/Gamma Flip markers in GEX mode, VEX Magnet/Repellent markers in VEX mode, CEX-specific walls in CEX mode)
    - OI/Vol by Strike (grouped bars, toggle OI or Volume)

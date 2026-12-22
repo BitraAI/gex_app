@@ -119,10 +119,19 @@ def infer_trade_direction(price: float, bid: float | None, ask: float | None,
     return ""
 
 
-def is_market_open() -> bool:
-    """Return True if US regular equity trading hours are currently open
-    (09:30-16:00 ET, Mon-Fri, excluding major holidays)."""
-    now = datetime.now(_NY_TZ)
+def is_market_open(at: datetime | float | None = None) -> bool:
+    """Return True if US regular equity/options trading hours are open
+    (09:30-16:00 ET, Mon-Fri, excluding major holidays).
+
+    When *at* is given (a datetime or epoch seconds), evaluate that instant
+    instead of the current time.  Naive datetimes are interpreted as ET.
+    """
+    if at is None:
+        now = datetime.now(_NY_TZ)
+    elif isinstance(at, datetime):
+        now = at.replace(tzinfo=_NY_TZ) if at.tzinfo is None else at.astimezone(_NY_TZ)
+    else:
+        now = datetime.fromtimestamp(float(at), tz=_NY_TZ)
     if now.weekday() >= 5:  # Sat/Sun
         return False
     month_day = (now.month, now.day)

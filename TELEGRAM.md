@@ -1,9 +1,12 @@
 # Telegram Alerts — GammaEx
 
-The app pushes push-notification-style alerts to a Telegram chat for a
-**multi-timeframe BUY/SELL signal** using 15m momentum and the 4h trend (the
-1h argument is accepted but unused), evaluated for every ticker in
-`ticker_list`.
+The app pushes push-notification-style alerts to a Telegram chat for two
+independent rule sets evaluated for every ticker in `ticker_list`:
+
+- **GEX wall-zone alerts** — spot sitting within `spacing / 4` of a Put or
+  Call wall, gated by 1m RSI (`< 30` for BUY CALL, `> 70` for BUY PUT).
+- **Multi-timeframe BUY/SELL signals** — 15m momentum and the 4h trend (the
+  1h argument is accepted but unused).
 
 Configuration, generation, and sending are handled by
 `scripts/telegram_alerts.py`; the send hook fires from the Walls
@@ -119,7 +122,8 @@ Candle data comes from the shared `candles/*.parquet` cache. A stale/empty
 timeframe is refreshed with `fetch_candles_smart()` through the same path the
 Candlesticks tab uses. The `15m` and `4h` frames follow the app's shared
 `TIMEFRAMES` schema, so the alert lines up with what the Candlesticks tab
-shows (`1h` is not loaded because the rule set does not use it). If the 4h
+shows (`1h` is not loaded because the MTF rule set does not use it; the
+wall-zone rules load `1m` with RSI only). If the 4h
 cache has fewer than ~200 bars, the daily EMA 200 is used as the
 higher-timeframe trend filter instead.
 
@@ -150,9 +154,58 @@ Example (`MTF Signal Alerts` header):
 
 ---
 
+## GEX wall-zone alerts
+
+The same 5-minute scan also checks each ticker's live spot against its GEX
+Put Wall (support) and Call Wall (resistance) from the ATM service snapshot.
+A wall-zone alert fires when spot is inside `spacing / 4` of a wall on the
+correct side **and** the 1m RSI confirms the direction:
+
+| Rule | Zone condition | 1m RSI (`df['rsi'].iloc[-1]`) | Alert | Recommended leg |
+|---|---|---|---|---|
+| Put-wall support (bullish) | `put_wall < spot < put_wall + spacing/4` | `< 30` | `BUY CALL` | Buy the CALL at the `ATM strike` @ call mark |
+| Put-wall break (bearish) | `put_wall > spot > put_wall - spacing/4` | `> 70` | `BUY PUT` | Buy the PUT at the `ATM strike` @ put mark |
+| Call-wall rejection (bearish) | `call_wall > spot > call_wall - spacing/4` | `> 70` | `BUY PUT` | Buy the PUT at the `ATM strike` @ put mark |
+| Call-wall breakout (bullish) | `call_wall < spot < call_wall + spacing/4` | `< 30` | `BUY CALL` | Buy the CALL at the `ATM strike` @ call mark |
+
+Implementation details (`scripts/telegram_alerts.py`):
+
+* `rsi` is the **1m** frame's RSI (`WALL_ALERT_RSI_TIMEFRAME = "1m"`,
+  `pandas_ta_classic.ta.rsi(close, length=14)` via `MTF_FRAME_INDICATORS["1m"]`,
+  loaded/refreshed like the other frames).  `RSI < 30` gates BUY CALL and
+  `RSI > 70` gates BUY PUT; thresholds are strict.
+* Only live spot, the snapshot's `put_wall` / `call_wall`, and the 1m RSI are
+  required — no candle-direction check.  Zone boundaries are strict: spot
+  exactly at `wall ± spacing/4` does not fire.
+* `spacing` is the ticker's chain-derived strike increment
+  (`walls.get_strike_increment`, same source as the grid's Spot-cell zone
+  coloring), falling back to `get_strike_spacing(spot)` when the chain has not
+  been seen yet.
+* `ATM strike` is `round(spot / spacing) * spacing`.  Both BUY CALL and
+  BUY PUT target that ATM strike (no `± spacing` offset, unlike MTF alerts);
+  the leg's price is the REST mark for that strike (`C` for BUY CALL, `P` for
+  BUY PUT), falling back to `N/A`.
+* `spot` comes from the live ATM snapshot, falling back to the 15m bar's close
+  (then the 1m bar's close) when no snapshot spot is available yet.
+* Dedup is per ticker + wall-zone signal (`BUY CALL` / `BUY PUT`): an active
+  setup alerts once and re-alerts only after it stops matching.  A transient
+  data gap (missing spot / wall / 1m RSI) keeps the dedup state so the same
+  setup does not re-alert when data returns.
+* Alerts are sent under the **GEX Wall Alerts** header, chunked 20 lines per
+  message.
+
+Example (`GEX Wall Alerts` header):
+
+```
+🟢 AAPL | 250.10 | BUY CALL 250 @ 1.84 | Exp: 12-19 | Support: 250 | Resistance: 255
+🔴 TSLA | 345.50 | BUY PUT 345 @ 1.52 | Exp: 12-19 | Support: 340 | Resistance: 346
+```
+
+---
+
 ## Message format
 
-Header: `<b>MTF Signal Alerts</b>`
+MTF header: `<b>MTF Signal Alerts</b>`
 
 ```
 <emoji> SYMBOL | MTF BUY | 250.25 | ADX 32.1 | RSI 61.2 | 4H above EMA200 | 🟢 GEX: +123,456 | BUY CALL 252.5 @ 1.84 | Support (Put wall): 245 | Resistance (Call wall): 255 | Exp: 12-19
@@ -173,7 +226,7 @@ Header: `<b>MTF Signal Alerts</b>`
 1. Returns immediately outside 09:30–16:00 ET (or when Telegram is unconfigured).
 2. Throttles to one scan every `MTF_SCAN_INTERVAL_SECS` (300 s) and skips if a scan thread is already running.
 3. Spawns a daemon `mtf-signal-scan` worker and returns, so candle refresh I/O never blocks the 2 s fragment.
-4. Evaluates `gold_trading_signal()` for every tracked ticker and sends any changed BUY/SELL signals under the `MTF Signal Alerts` header.
+4. Evaluates the GEX wall-zone rules and `gold_trading_signal()` for every tracked ticker via `generate_telegram_alerts()`; wall-zone alerts are sent under **GEX Wall Alerts** and changed BUY/SELL MTF signals under **MTF Signal Alerts**.
 
 The scan is independent of Kronos.
 
@@ -187,7 +240,7 @@ The scan is independent of Kronos.
 | Test send returns `False` | Token wrong (Telegram returns 401) or bot not in the target chat (403). Read the app log for `Failed to send Telegram alert: ...`. |
 | Config edits have no effect | App not restarted — `config.py` reads the TOML once at import. |
 | Configured but never alerts live | Normal if no qualifying setup: the signal must be *fresh* (not active-when-last-alerted) and candle/indicator data must be available. Silence ≠ broken. |
-| `@ N/A` on MTF alert | The REST quote for the shifted strike was unavailable or the target OCC symbol could not be built. |
+| `@ N/A` on an alert | The REST quote for the shifted strike (MTF or wall-zone target) was unavailable or the target OCC symbol could not be built. |
 | Duplicate-looking alerts | A signal that goes flat and re-triggers intentionally re-alerts; dedup is per active signal, not per day. |
 
 Config-load check (prints booleans, not the secret values):
@@ -205,8 +258,8 @@ print(bool(config.TELEGRAM_BOT_TOKEN), bool(config.TELEGRAM_CHAT_ID))
 
 | File | Role |
 |---|---|
-| `scripts/telegram_alerts.py` | MTF alert scanning/orchestration (`maybe_send_mtf_alerts`), dedup state, shifted-strike pricing, Telegram send |
-| `scripts/walls.py` | Shared `gold_trading_signal()` / signal frame loading, Walls `gold_trading_signal` column, `_maybe_send_mtf_telegram_alerts()` hook in `render_flow_frag()` |
+| `scripts/telegram_alerts.py` | Alert scanning/orchestration (`maybe_send_mtf_alerts`, `generate_telegram_alerts`), wall-zone + MTF rules, per-rule dedup state, shifted-strike pricing, Telegram send |
+| `scripts/walls.py` | Shared `gold_trading_signal()` / signal frame loading, `get_strike_increment()`, Walls grid + zone coloring, `_maybe_send_mtf_telegram_alerts()` hook in `render_flow_frag()` |
 | `scripts/config.py` | Loads `[telegram]` bot_token/chat_id + env overrides |
 | `.streamlit/config.toml` | User configuration (`[telegram]` section) |
 | `.streamlit/config.toml.example` | Documented template for the section |

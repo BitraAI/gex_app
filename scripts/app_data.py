@@ -274,6 +274,7 @@ def fetch_data(symbol: str) -> bool:
         "atm_iv": st.session_state.analytics.get("atm_iv"),
         "rv": st.session_state.get("underlying_20d_rv", 0.0),
         "iv_rank": st.session_state.iv_rank,
+        "gamma_flip": st.session_state.analytics.get("gamma_flip"),
         "oi_vol_support": st.session_state.analytics.get("oi_vol_support"),
         "oi_vol_resistance": st.session_state.analytics.get("oi_vol_resistance"),
     }

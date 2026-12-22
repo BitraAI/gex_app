@@ -11,6 +11,8 @@
 - **`1M` (monthly) timeframe**: removed from the Candlesticks selector, the shared `TIMEFRAMES` map, the MCP `get_candles` tool, and Kronos timeframe spacing.
 
 ### Added
+- **Call vs Put Premium chart**: new Market Structure radio option rendered with `streamlit-lightweight-charts-v5`, plotting the ATM call and put option premium from each contract's 5m bars (`close × volume × 100`, shown in $K) over the latest regular session (09:30–16:00 ET). Resolves the ATM strike for the selected expiration (or front expiration), uses the chain contract `symbol` (now included in parsed option entries), and falls back to constructing the OCC symbol from the chain root/expiration/strike (`scripts/app_views.py`, `scripts/charts.py`).
+- **GEX wall-zone Telegram alerts**: the 5-minute Telegram scan also fires when live spot is within `spacing / 4` of a GEX wall and 1m RSI confirms direction — `put_wall < spot < put_wall + spacing/4` or `call_wall < spot < call_wall + spacing/4` with 1m `RSI < 30` → `BUY CALL` at the `ATM strike` @ call mark; `put_wall > spot > put_wall - spacing/4` or `call_wall > spot > call_wall - spacing/4` with 1m `RSI > 70` → `BUY PUT` at the `ATM strike` @ put mark. Dedup is per ticker/signal with a data-gap guard, sent under the **GEX Wall Alerts** header (`scripts/telegram_alerts.py`, `scripts/walls.py:get_strike_increment`, `MTF_FRAME_INDICATORS["1m"]`).
 - **Exponential Envelopes indicator** with dynamic color coding based on trend direction - up line (cyan if rising, pink if falling), down line (green if rising, red if falling)
 - **Andean Squeeze indicator** - momentum indicator combining Andean Oscillator with Squeeze detection
 - Documentation for Exponential Envelopes and Andean Squeeze indicators in CANDLESTICS.md
