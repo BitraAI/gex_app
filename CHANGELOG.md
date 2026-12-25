@@ -5,7 +5,8 @@
 ### Removed
 - **Exponential Envelopes indicator** and its supporting calculations (`_exponential_envelopes`), indicator option/default entry, chart series, and documentation.
 - **Half Trend indicator** and its supporting calculation (`_half_trend`), indicator option, chart branch/series, landing copy, and documentation.
-- **GEX Wall Telegram alerts** and their supporting calculations (wall trigger conditions, shifted wall-strike marks, alert state and Kronos suffix). **MTF Signal Alerts** remain.
+- **Telegram alerts** (`scripts/telegram_alerts.py`, `TELEGRAM.md`) and their supporting calculations/config, including both GEX wall-zone and multi-timeframe signal alerts.
+- **`MTF_Signal` Walls column** and all of its supporting multi-timeframe signal calculations (`gold_trading_signal()`, signal frame loading/preparation, ADX/RSI/EMA helpers, per-ticker signal cache).
 - **Upside Probability** and **Volatility Amplification** metrics/columns: removed from the Order Flow grid, the candlestick header, `KronosPredictor.get_forecast_summary()`, and the documentation.
 - **Background candle refresher** (`scripts/candle_refresh_service.py`): removed; parquet caches now refresh on read in `model/prediction.py` / `model/prediction_batch.py` and on demand in the Candlesticks tab.
 - **`kronos_params` session default** and the stale `_KRONOS_UPDATE_INTERVAL` 5-minute auto-refresh: forecasts now run on demand from the Kronos tab (or `model/prediction_batch.py` CLI).
@@ -13,13 +14,9 @@
 - **`1M` (monthly) timeframe**: removed from the Candlesticks selector, the shared `TIMEFRAMES` map, the MCP `get_candles` tool, and Kronos timeframe spacing.
 
 ### Added
-- **Call vs Put Premium chart**: new Market Structure radio option rendered with `streamlit-lightweight-charts-v5`, plotting the ATM call and put option premium from each contract's 5m bars (`close × volume × 100`, shown in $K) over the latest regular session (09:30–16:00 ET). Resolves the ATM strike for the selected expiration (or front expiration), uses the chain contract `symbol` (now included in parsed option entries), and falls back to constructing the OCC symbol from the chain root/expiration/strike (`scripts/app_views.py`, `scripts/charts.py`).
-- **GEX wall-zone Telegram alerts**: the 5-minute Telegram scan also fires when live spot is within `spacing / 4` of a GEX wall and 1m RSI confirms direction — `put_wall < spot < put_wall + spacing/4` or `call_wall < spot < call_wall + spacing/4` with 1m `RSI < 30` → `BUY CALL` at the `ATM strike` @ call mark; `put_wall > spot > put_wall - spacing/4` or `call_wall > spot > call_wall - spacing/4` with 1m `RSI > 70` → `BUY PUT` at the `ATM strike` @ put mark. Dedup is per ticker/signal with a data-gap guard, sent under the **GEX Wall Alerts** header (`scripts/telegram_alerts.py`, `scripts/walls.py:get_strike_increment`, `MTF_FRAME_INDICATORS["1m"]`).
 - **Andean Squeeze indicator** - momentum indicator combining Andean Oscillator with Squeeze detection
 - Documentation for the Andean Squeeze indicator in CANDLESTICS.md
 - **Kronos batch forecasting** (`model/prediction_batch.py`): `run_batch()` refreshes every tracked ticker's 5m parquet and returns `{"forecast_df", "forecast_summary"}` entries for CLI batch forecasts (`python model/prediction_batch.py`).
-- **`gold_trading_signal` Order Flow column**: the multi-timeframe BUY/SELL signal logic (`gold_trading_signal()`, `_prepare_signal_frame()`, `_load_signal_frame()` and helpers) moved from `scripts/telegram_alerts.py` to `scripts/flow.py`; the Order Flow grid column and Telegram MTF alerts share it. BUY/SELL cells are tinted green/red and cached per ticker for 60 s.
-- **Multi-timeframe Telegram signal alerts**: every 5 minutes during market hours, every ticker in `ticker_list` is evaluated on 15m ADX/RSI momentum, 4h close vs EMA 200 trend, and a 20-bar 15m breakout (`gold_trading_signal()`). BUY/SELL alerts are deduplicated per ticker and sent on a background worker thread under a separate **MTF Signal Alerts** message (`scripts/telegram_alerts.py`, `_maybe_send_mtf_telegram_alerts()` in `scripts/flow.py`).
 - **Refresh-before-read candles**: `prediction.py` / `prediction_batch.py` call `fetch_candles_smart` immediately before reading `candles/*.parquet`; `$`/non-`$` aliases resolve to the newest file.
 - **`sample_count` parameter** on `generate_prediction()` and `forecast_dataframe()`.
 - **ADX indicator** on the Candlesticks tab: 14-period Average Directional Index computed from high/low/close, rendered in the oscillator pane with a dashed 25 trend-strength threshold.
@@ -85,7 +82,6 @@
 - Updated FLOW.md to reference chart_component.py in the file reference section
 - Removed dead candle-indicator columns computed on every Candlesticks tick in `app_candlesticks.py` (the chart computes its own indicators in `chart_component.build_init_data`)
 - Removed unused `_ABSORPTION_MIN_*` constants, `_SIDE_DOC`, and unused locals/tuple-unpack names across `option_streaming_service.py`, `orders.py`, `flow.py`, `signals.py`, `calculations.py`, and `app_extras.py`
-- MTF signal scan now computes only the indicators each timeframe reads (15m: ADX/RSI, 4h/daily: EMA200), skipping the expensive ADX on the 4h/daily frames
 
 ### Added
 - **Upside Probability** column to Order Flow grid: confidence metric from Kronos forecast

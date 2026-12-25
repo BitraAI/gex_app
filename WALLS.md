@@ -43,9 +43,9 @@ The grid renders **eight** visible columns, in this order:
 | **Expiration** | REST option chain | Front (nearest) expiration for the ticker, via `get_ticker_expiration()`. |
 | **GEX Support** | REST chain, GEX | Put wall — the strike **below spot** with the largest absolute `put_gex` (dealer gamma exposure = OI × gamma); falls back to the largest put OI, then the highest candidate strike. |
 | **GEX Resistance** | REST chain, GEX | Call wall — the strike **above spot** with the largest absolute `call_gex`; falls back to the largest call OI, then the highest candidate strike. |
+| **Gamma Flip** | REST chain, GEX | Strike where net dealer gamma flips sign. |
 | **OI + Vol Support** | REST chain (full recompute, ~300 s) | Highest-scoring **PUT-side** strike below spot: `Score(K) = OI_put(K) × 0.60 + Volume_put(K) × 0.40`, summed across the nearest 4 active expirations. |
 | **OI + Vol Resistance** | REST chain (full recompute, ~300 s) | Same composite on the **CALL side** above spot (`oi_vol_resistance`). |
-| **MTF_Signal** | 15m + 4h candle caches (`scripts/walls.py`) | Multi-timeframe `BUY` / `SELL` / blank signal: 4h close vs EMA 200 trend, 15m ADX > 20 with RSI > 55 / < 45 momentum, and 15m close breaking the prior 20-bar high/low. Cached per ticker for 60 s (`_GOLD_SIGNAL_REFRESH_SECS`). |
 
 Support and Resistance both come from `_find_wall(strikes, spot, side)` in
 `scripts/analytics.py`. Walls are computed from the nearest 4 active
@@ -76,41 +76,6 @@ just moved is treated as unconfirmed and does not color the cell.
 > may lag the live market. Refresh the tab or wait for the next automatic
 > recompute for the most accurate levels.
 
-## MTF Signal
-
-The `MTF_Signal` column is computed by
-`gold_trading_signal(df_15m, df_4h)` in `scripts/walls.py`:
-
-- **BUY** — 4h close above EMA 200, 15m ADX > 20 and RSI > 55, and the
-  latest 15m close breaks the prior 20-bar high.
-- **SELL** — 4h close below EMA 200, 15m ADX > 20 and RSI < 45, and the
-  latest 15m close breaks the prior 20-bar low.
-
-The 15m frame computes `rsi` + `adx`, and the 4h frame computes `ema_200`
-(falling back to the daily EMA 200 when the 4h cache has fewer than ~200
-bars).  Frames are
-read from the shared Parquet cache and refreshed with `fetch_candles_smart()`
-when stale and a client is available.  `_get_gold_signal()` caches each
-ticker's result for 60 s; BUY cells are tinted green and SELL cells red.
-
-The same `gold_trading_signal()` and frame-loading helpers are imported by
-`scripts/telegram_alerts.py`, so the Telegram MTF alerts evaluate the exact
-same logic as the grid.
-
-## Telegram alerts
-
-`maybe_send_mtf_alerts()` runs on the same fragment. It is
-throttled to one background scan every 5 minutes and evaluates two rule sets
-for every ticker in `ticker_list` (independent of Kronos):
-
-- **GEX wall-zone alerts** — spot within `strike_spacing / 4` of the Put or
-  Call wall, gated by 1m RSI: `RSI < 30` for BUY CALL, `RSI > 70` for BUY PUT.
-  Sent under the **GEX Wall Alerts** header.
-- **MTF signal alerts** — 15m/4h `gold_trading_signal()`.  Sent under the
-  **MTF Signal Alerts** header.
-
-See `TELEGRAM.md` for the exact conditions and message format.
-
 ## Refresh cadence
 
 | What | When |
@@ -120,8 +85,6 @@ See `TELEGRAM.md` for the exact conditions and message format.
 | CSS injection | Once per session (`_flow_css_injected`). |
 | Wall recompute | Hybrid: when spot moves ≥ half a strike, or at most every 180 s in quiet markets, with a 30 s hard floor per ticker. |
 | Full analytics recompute | Every 300 s (`_WALL_FULL_RECOMPUTE_INTERVAL`). |
-| `MTF_Signal` column | Per-ticker result cached for 60 s (`_GOLD_SIGNAL_REFRESH_SECS`); stale 15m/4h caches refresh through `fetch_candles_smart()` when a client is available. |
-| MTF + wall-zone Telegram scan | Background worker launched at most once every 300 s (`MTF_SCAN_INTERVAL_SECS`) for every ticker in `ticker_list`; candle refreshes happen off the UI thread. |
 | Dead-feed watchdog | If no option tick arrives for 60 s while the market is open, the feed is marked stale and reconnection is forced (`FLOW_WATCHDOG_STALE_SECONDS`). |
 
 `update_flow_cache()` runs each tick to keep `flow_cache` and spot data
@@ -151,11 +114,6 @@ those feed the Unusual Trades / alert paths rather than the grid.
   - `maybe_refresh_walls()` / `_maybe_schedule_wall_refresh()` — hybrid cadence.
   - `ensure_kronos_forecaster()` — lazy session-wide forecaster used by the
     Kronos tab.
-  - `gold_trading_signal()` / `_prepare_signal_frame()` / `_load_signal_frame()`
-    — multi-timeframe BUY/SELL signal logic shared with Telegram MTF alerts.
-  - `_get_gold_signal()` — 60 s per-ticker cache wrapper used by the grid;
-    `_compute_gold_signal()` evaluates one ticker and `_data_symbol()` maps
-    index tickers to their `$` cache symbol.
 - `scripts/option_streaming_service.py`
   - `get_ticker_snapshot()` — one-lock snapshot used by each row.
   - `get_ticker_expiration()`, `get_ticker_spot()`,

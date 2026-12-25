@@ -32,11 +32,6 @@ callback_url = "https://127.0.0.1:8182/"
 token_file = "~/.local/share/gex_app/schwab_token.json"
 max_token_age_days = 7
 
-# Telegram alerts — optional; disabled when either value is empty.
-[telegram]
-bot_token = "123456:ABC-YOUR-TOKEN"
-chat_id = "-1001234567890"
-
 # Email (magic-link login + approval delivery) — optional.
 [email]
 smtp_host = "smtp.gmail.com"
@@ -62,8 +57,6 @@ They work whether or not `config.toml` exists.
 |---|---|
 | `SCHWAB_CLIENT_ID` | `[schwab] client_id` |
 | `SCHWAB_CLIENT_SECRET` | `[schwab] client_secret` |
-| `GEX_TELEGRAM_BOT_TOKEN` | `[telegram] bot_token` |
-| `GEX_TELEGRAM_CHAT_ID` | `[telegram] chat_id` |
 | `GEX_SMTP_USER` | `[email] smtp_user` |
 | `GEX_SMTP_PASSWORD` | `[email] smtp_password` |
 
@@ -92,8 +85,6 @@ A minimal `env.local` (see `env.local.example`):
 ```bash
 export SCHWAB_CLIENT_ID="YOUR_CLIENT_ID"
 export SCHWAB_CLIENT_SECRET="YOUR_CLIENT_SECRET"
-export GEX_TELEGRAM_BOT_TOKEN="YOUR_BOT_TOKEN"
-export GEX_TELEGRAM_CHAT_ID="YOUR_CHAT_ID"
 export GEX_SMTP_USER="your-email@gmail.com"
 export GEX_SMTP_PASSWORD="your-16-char-app-password"
 ```
@@ -113,16 +104,6 @@ export GEX_SMTP_PASSWORD="your-16-char-app-password"
 3. Use the 16-character app password with spaces removed. Gmail rejects
    your normal account password for SMTP.
 
-### Telegram
-
-1. Create a bot via **@BotFather** (`/newbot`) and copy the token.
-   Format: `123456789:ABCdefGHIjklMNOpqrsTUVwxyz`.
-2. Send `/start` to your bot, then use **@userinfobot** (or
-   `/getUpdates`) to find the chat ID. Group IDs look like `-100xxxxxxxxxx`.
-3. If using a group, add the bot to the group.
-
-See `TELEGRAM.md` for details on alert triggers and testing.
-
 ## Verification
 
 Check that `scripts/config.py` loaded what you expect:
@@ -132,7 +113,6 @@ python - <<'PY'
 from scripts import config
 print("Schwab client_id set:", bool(config.CLIENT_ID))
 print("Schwab client_secret set:", bool(config.CLIENT_SECRET))
-print("Telegram configured:", bool(config.TELEGRAM_BOT_TOKEN and config.TELEGRAM_CHAT_ID))
 print("Email configured:", bool(config.SMTP_HOST))
 print("Config errors:", config.validate_config())
 PY
@@ -142,7 +122,6 @@ Or inspect the effective environment:
 
 ```bash
 echo "SCHWAB_CLIENT_ID: $SCHWAB_CLIENT_ID"
-echo "GEX_TELEGRAM_CHAT_ID: $GEX_TELEGRAM_CHAT_ID"
 echo "GEX_SMTP_USER: $GEX_SMTP_USER"
 ```
 
@@ -150,11 +129,9 @@ echo "GEX_SMTP_USER: $GEX_SMTP_USER"
 
 - **Schwab** — required; the app shows a setup page until credentials are
   present (`config.validate_config()` reports what is missing).
-- **Telegram** — disabled silently; no alerts are sent.
 - **Email** — disabled; magic-link and approval URLs are written to the
   app log instead of being emailed.
 
 ## Need Help?
 
 - See the **Configuration** and **Setup** sections of `README.md`.
-- Telegram setup details: `TELEGRAM.md`.
