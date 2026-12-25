@@ -34,7 +34,7 @@ than the equity stream.
 
 ## Columns
 
-The grid renders **eight** visible columns, in this order:
+The grid renders **nine** visible columns, in this order:
 
 | Column | Source | Meaning |
 | --- | --- | --- |
@@ -46,6 +46,7 @@ The grid renders **eight** visible columns, in this order:
 | **Gamma Flip** | REST chain, GEX | Strike where net dealer gamma flips sign. |
 | **OI + Vol Support** | REST chain (full recompute, ~300 s) | Highest-scoring **PUT-side** strike below spot: `Score(K) = OI_put(K) × 0.60 + Volume_put(K) × 0.40`, summed across the nearest 4 active expirations. |
 | **OI + Vol Resistance** | REST chain (full recompute, ~300 s) | Same composite on the **CALL side** above spot (`oi_vol_resistance`). |
+| **4h Pivot** | 4h candles (Parquet cache / Schwab REST) | Regular-hours 4h bar Pivot Signal from `scripts.charts.calculate_pivot_trend` (pivotLength=2, length=50). Values: BUY/BULL (green), SELL/BEAR (red). Computed on RTH-filtered 4h bars and cached for 60 s. |
 
 Support and Resistance both come from `_find_wall(strikes, spot, side)` in
 `scripts/analytics.py`. Walls are computed from the nearest 4 active

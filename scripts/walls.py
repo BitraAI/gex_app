@@ -13,6 +13,7 @@ import threading
 import time as _time_mod
 import streamlit as st
 from collections import deque
+import pandas as pd
 from scripts._constants import (STREAM_SYMBOL_MAP, INDEX_QUOTE_MAP, TICKER_RETRY_COUNT,
                         FLOW_WATCHDOG_STALE_SECONDS,
                         ATM_SUBSCRIBE_BACKOFF_BASE, ATM_SUBSCRIBE_BACKOFF_RANGE)
@@ -20,6 +21,7 @@ from scripts._utils import compute_strike_increment, extract_quote_last, format_
 from scripts.option_streaming_service import _find_flow_for_display, _normalize_display_symbol, _get_stream_symbol
 from scripts.client import fetch_quotes
 from scripts.calculations import calculate_atm_strike, get_strike_spacing
+from scripts.charts import calculate_pivot_trend
 
 
 # Per-ticker analytics cache + event-driven trigger tracking
@@ -28,6 +30,92 @@ _last_ref_price: dict[str, float] = {}   # last reference price for trigger
 _last_recompute_ts: dict[str, float] = {}  # last wall recompute time (monotonic)
 _last_full_recompute_ts: dict[str, float] = {}  # last full recompute time (monotonic)
 _strike_inc: dict[str, float] = {}       # known strike increment per ticker
+
+# 4h pivot signal cache
+_pivot_cache: dict[str, tuple[float, str | None]] = {}
+_PIVOT_REFRESH_SECS = 60.0
+
+
+def _data_symbol(ticker: str) -> str:
+    """Symbol form used by the candle cache / Schwab price history."""
+    canonical = _normalize_display_symbol(ticker)
+    try:
+        from scripts._constants import INDEX_SYMBOLS
+        if canonical in INDEX_SYMBOLS:
+            return f"${canonical}"
+    except Exception:
+        pass
+    return canonical
+
+
+def _load_cached_candles(symbol: str, timeframe: str) -> pd.DataFrame:
+    """Read the Parquet cache, trying the ``$``/non-``$`` alias forms."""
+    from scripts.client import load_candle_cache
+    df = load_candle_cache(symbol, timeframe)
+    if not df.empty:
+        return df
+    canonical = symbol.lstrip("$")
+    for alias in (canonical, f"${canonical}"):
+        if alias == symbol:
+            continue
+        df = load_candle_cache(alias, timeframe)
+        if not df.empty:
+            return df
+    return df
+
+
+def _get_4h_pivot_signal(ticker: str, client=None) -> str | None:
+    """Compute 4h bar Pivot Signal for a ticker using Pivot Signals indicator logic."""
+    display = _normalize_display_symbol(ticker)
+    now = _time_mod.time()
+    cached = _pivot_cache.get(display)
+    if cached and now - cached[0] < _PIVOT_REFRESH_SECS:
+        return cached[1]
+    try:
+        data_symbol = _data_symbol(ticker)
+        df = _load_cached_candles(data_symbol, "4h")
+        if df.empty or len(df) < 60:
+            if client is not None:
+                try:
+                    from scripts.client import fetch_candles_smart
+                    from scripts.walls import run_async
+                    df = run_async(fetch_candles_smart(client, data_symbol, "4h"))
+                except Exception:
+                    pass
+        if df.empty or len(df) < 60:
+            _pivot_cache[display] = (now, None)
+            return None
+        for col in ("open", "high", "low", "close"):
+            if col not in df.columns:
+                _pivot_cache[display] = (now, None)
+                return None
+        if "datetime" in df.columns:
+            try:
+                dt = pd.to_datetime(df["datetime"], unit="ms", utc=True).dt.tz_convert("America/New_York")
+                mask = (dt.dt.hour >= 9) & (dt.dt.hour < 16)
+                df = df.loc[mask].copy()
+            except Exception:
+                pass
+        df_calc = calculate_pivot_trend(df[["open", "high", "low", "close"]], pivotLength=2, length=50)
+        last_buy = bool(df_calc["buySignal"].iloc[-1])
+        last_sell = bool(df_calc["sellSignal"].iloc[-1])
+        trend = int(df_calc["trend"].iloc[-1])
+        if last_buy:
+            signal = "BUY"
+        elif last_sell:
+            signal = "SELL"
+        elif trend == 1:
+            signal = "BULL"
+        elif trend == -1:
+            signal = "BEAR"
+        else:
+            signal = None
+        _pivot_cache[display] = (now, signal)
+        return signal
+    except Exception:
+        _pivot_cache[display] = (now, None)
+        return None
+
 
 # GEX wall stability: consecutive wall refreshes where the wall strike held
 # the same value.  A wall counts as STABLE only after it survived
@@ -991,6 +1079,7 @@ def render_atm_order_flow_grid():
             rows[-1]["OI + Vol Support"] = _ticker_ana.get("oi_vol_support")
             rows[-1]["OI + Vol Resistance"] = _ticker_ana.get("oi_vol_resistance")
             rows[-1]["Gamma Flip"] = _ticker_ana.get("gamma_flip")
+            rows[-1]["4h Pivot"] = _get_4h_pivot_signal(t, s.get("client"))
 
     if not rows:
         st.info("No tickers tracked yet. Add tickers on the main GammaEx page first.")
@@ -1007,6 +1096,7 @@ def render_atm_order_flow_grid():
          r["GEX<br>Support"], r["GEX<br>Resistance"],
          r.get("Gamma Flip"),
          r.get("OI + Vol Support"), r.get("OI + Vol Resistance"),
+         r.get("4h Pivot"),
          r.get("Spot"), r.get("_put_wall"), r.get("_call_wall"),
          tuple(sorted((_wall_stability.get(r["Ticker"]) or {}).items())))
         for r in rows
@@ -1066,6 +1156,14 @@ def render_atm_order_flow_grid():
 
         return ""
 
+    def _pivot_colorer(r):
+        signal = r.get("4h Pivot")
+        if signal in ("BUY", "BULL"):
+            return "background-color:#90EE90;"
+        if signal in ("SELL", "BEAR"):
+            return "background-color:#FFB6C1;"
+        return ""
+
     cols = [
         ("Ticker", "left", None, None, None, None),
         ("Spot", "right", _fmt_money, _spot_cell_colorer, None, None),
@@ -1075,6 +1173,8 @@ def render_atm_order_flow_grid():
         ("Gamma Flip", "right", lambda v: f"${v:,.2f}" if v is not None else "", None, None, None),
         ("OI + Vol Support", "right", lambda v: f"${v:,.2f}" if v is not None else "", None, None, None),
         ("OI + Vol Resistance", "right", lambda v: f"${v:,.2f}" if v is not None else "", None, None, None),
+        ("4h Pivot", "center", lambda v: v or "", _pivot_colorer, None,
+         "4h bar Pivot Signal from Pivot Signals indicator (regular hours)"),
     ]
 
     thead = ""
@@ -1107,11 +1207,11 @@ def render_atm_order_flow_grid():
     table_html = (
         '<div class="flow-grid-wrap">'
         '<table class="flow-grid">'
-        # Explicit column widths: equal split across the 8 visible columns.
+        # Explicit column widths: equal split across the 9 visible columns.
         '<colgroup>'
-        '<col style="width:12.5%"><col style="width:12.5%"><col style="width:12.5%">'
-        '<col style="width:12.5%"><col style="width:12.5%"><col style="width:12.5%">'
-        '<col style="width:12.5%"><col style="width:12.5%">'
+        '<col style="width:11.11%"><col style="width:11.11%"><col style="width:11.11%">'
+        '<col style="width:11.11%"><col style="width:11.11%"><col style="width:11.11%">'
+        '<col style="width:11.11%"><col style="width:11.11%"><col style="width:11.11%">'
         '</colgroup>'
         f"<thead><tr>{thead}</tr></thead>"
         f"<tbody>{''.join(tbody)}</tbody>"
