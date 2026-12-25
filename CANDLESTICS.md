@@ -19,7 +19,7 @@ the whole app — equity `StreamingService` and the ATM option
 ## Controls
 
 - **Timeframe** (`st.selectbox`): `1m, 2m, 5m, 15m, 30m, 1h, 4h, 1D, W`.
-- **Indicators** (`st.multiselect`, default `Andean Squeeze`, `Exponential Envelopes`, `Supertrend`): `SMA 20`, `SMA 50`, `EMA 20`, `EMA 50`, `EMA 200`, `RSI`, `Supertrend`, `ADX`, `Volume Profile`, `VWAP`, `Half Trend`, `Volume`, `Andean Squeeze`, `Exponential Envelopes`.
+- **Indicators** (`st.multiselect`, default `Andean Squeeze`, `Pivot Signals`, `Trend Reversal`): `SMA 20`, `SMA 50`, `EMA 20`, `EMA 50`, `EMA 200`, `RSI`, `Supertrend`, `ADX`, `Volume Profile`, `VWAP`, `Trend Reversal`, `Pivot Signals`, `Volume`, `Andean Squeeze`.
 
 The Kronos sampling controls (lookback, prediction length, temperature,
 top-p) and the **🔄 Kronos Forecast** button/results live on the separate
@@ -34,11 +34,11 @@ Timeframe here is still what the Kronos tab forecasts against.
 | **EMA 20/50/200** | Exponential Moving Average (20/50/200-period) - weighted more heavily toward recent prices |
 | **Volume Profile** | Visual representation of volume traded at each price level (VPVR) - shows point of control (POC), value area, and day range |
 | **VWAP** | Volume-Weighted Average Price - benchmark for average trading price, anchored at 09:30 ET session open |
-| **Half Trend** | Trend detection indicator that adapts to market volatility and momentum |
+| **Trend Reversal** | ThinkScript UpDn trend line (green in uptrends, red in downtrends) with up/down arrow markers at confirmed trend reversals (`upSig` / `dnSig`) |
+| **Pivot Signals** | Bullish/bearish WMA envelopes (green rising, red falling) with Buy/Sell arrow markers when price breaks the prior pivot |
 | **ADX** | Average Directional Index (14-period) - measures trend strength; values above 25 indicate a trending market |
 | **Volume** | OHLCV candlesticks with buy/sell volume split - shows aggregated trading pressure |
 | **Andean Squeeze** | Momentum indicator combining Andean Oscillator with Squeeze detection - identifies volatility expansion opportunities |
-| **Exponential Envelopes** | Volatility-based envelope indicator (up/dn lines with dynamic colors) - **up line**: cyan if rising, pink if falling; **dn line**: green if rising, red if falling |
 
 The chart itself is rendered by `chart_component.render_chart` (Lightweight
 Charts HTML/JS). See `README.md` for the interactive pan/zoom and Y-range
@@ -143,37 +143,39 @@ load_candle_cache (parquet)                    ▼
 
 ## Indicators
 
-### Exponential Envelopes
-
-A volatility-based envelope indicator derived from the Andean oscillator, consisting of two lines that dynamically color based on trend direction:
-
-- **Up Line** (cyan/pink): Upper envelope
-  - **Cyan** (`#00bcd4`) when `up > up[1]` (rising)
-  - **Pink** (`#e91e63`) when `up <= up[1]` (falling or flat)
-  
-- **Down Line** (green/red): Lower envelope
-  - **Green** (`#00cc96`) when `dn > dn[1]` (rising)
-  - **Red** (`#ef553b`) when `dn <= dn[1]` (falling or flat)
-
-**Formula**: 
-- `up = up1 - bear` (element-wise: `up[i] = up1[i] - bear[i]`)
-- `dn = dn1 + bull` (element-wise: `dn[i] = dn1[i] + bull[i]`)
-
-Where:
-- `up1`, `up2`, `dn1`, `dn2` come from `_andean_core()` - the Andean oscillator's core calculations
-- `bull`, `bear` come from `_andean_powers()` - the statistical power calculations
-
-**Usage**: 
-- **Cyan up line** indicates strong bullish momentum - price may continue upward
-- **Pink up line** indicates weakening bullish momentum - potential reversal or consolidation
-- **Green down line** indicates strengthening bearish momentum
-- **Red down line** indicates weakening bearish momentum - potential reversal or consolidation
-
-The indicator helps identify trend strength and potential reversal points through color changes.
-
 ### Andean Squeeze
 
 A momentum indicator combining the Andean Oscillator with Squeeze detection to identify volatility expansion opportunities.
+
+### Trend Reversal
+
+ThinkScript UpDn Trend Indicator (`calculate_updn(amplitude=3)` in
+`scripts/charts.py`), computed from bar high/low/close. It maintains persistent
+`trend` / `nextTrend`, `maxLowPrice`, `minHighPrice`, `up`, and `dn` state over
+rolling amplitude windows and plots `UpDn` as a per-bar colored line:
+
+- **Green** (`#26a69a`) while `trend == 0` (uptrend)
+- **Red** (`#ef5350`) while `trend == 1` (downtrend)
+- **Up arrow** (`belowBar`, green) where an uptrend reversal is confirmed (`upSig`)
+- **Down arrow** (`aboveBar`, red) where a downtrend reversal is confirmed (`dnSig`)
+
+The indicator uses the same main price pane as the candlesticks.
+
+### Pivot Signals
+
+Pivot Trend indicator (`calculate_pivot_trend(pivotLength=2, length=50)`
+in `scripts/charts.py`), computed from bar high/low/open/close. It tracks the
+latest pivot resistance and support internally, flips a persistent trend state
+when close breaks the previous pivot level, and renders:
+
+- **Bull / Bear WMA envelopes** (`pivot_bull_wma` / `pivot_bear_wma`): weighted
+  moving averages of the bull/bear raw envelopes, colored green (`#26a69a`)
+  when rising and red (`#ef5350`) when falling.
+- **Buy / Sell arrows**: green up arrow below the bar when a bullish pivot
+  breakout starts (`buySignal`), red down arrow above the bar when a bearish
+  pivot breakdown starts (`sellSignal`).
+
+The indicator uses the same main price pane as the candlesticks.
 
 ### ADX
 

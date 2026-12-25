@@ -255,8 +255,12 @@ def build_host_js(root_id: str = _ROOT_ID) -> str:
             }
             if (series && s.markers && series.setMarkers) {
                 // Round dots / arrows attached to the series (e.g. squeeze
-                // dots on the Andean zero line).
-                try { series.setMarkers(s.markers); series.__cwM = s.markers.length; } catch (_) {}
+                // dots on the Andean zero line, trend reversal arrows).
+                try {
+                    series.setMarkers(s.markers);
+                    series.__cwM = s.markers.length;
+                    series.__cwMSig = JSON.stringify(s.markers);
+                } catch (_) {}
             }
             if (series && s.key) {
                 _allSeriesByKey[s.key] = series;
@@ -935,10 +939,15 @@ def build_host_js(root_id: str = _ROOT_ID) -> str:
                 continue;
             }
             __applyRows(series, s.data);
-            if (s.markers && series.setMarkers && series.__cwM !== s.markers.length) {
-                // New bars appended → re-apply the (growing) marker list.
-                try { series.setMarkers(s.markers); } catch (_) {}
-                series.__cwM = s.markers.length;
+            if (s.markers && series.setMarkers) {
+                const msig = JSON.stringify(s.markers);
+                if (series.__cwMSig !== msig) {
+                    // Marker list changed (new bar, live reversal, or signal
+                    // moved) → re-apply it.
+                    try { series.setMarkers(s.markers); } catch (_) {}
+                    series.__cwM = s.markers.length;
+                    series.__cwMSig = msig;
+                }
             }
         }
     }
@@ -968,9 +977,10 @@ def build_host_js(root_id: str = _ROOT_ID) -> str:
                 return;
             }
             let cs = null;
+            let csSpec = null;
             const serList = init.series || [];
             for (let i = 0; i < serList.length; i++) {
-                if (serList[i].type === 'Candlestick') { cs = serList[i].data; break; }
+                if (serList[i].type === 'Candlestick') { cs = serList[i].data; csSpec = serList[i]; break; }
             }
             if (cs) {
                 const prevCsN = cur.candleSeries.__cwN || 0;
@@ -978,6 +988,15 @@ def build_host_js(root_id: str = _ROOT_ID) -> str:
                 // A new bar was appended: re-assert the 5-bar right margin.
                 // Value-only refreshes never move the view.
                 if (cs.length > prevCsN) __cwRightMarginGuard(cur.chart, cs.length - 1, 5);
+                if (cur.candleSeries.setMarkers) {
+                    const cms = (csSpec && csSpec.markers) ? csSpec.markers : [];
+                    const cmsig = JSON.stringify(cms);
+                    if (cur.candleSeries.__cwMSig !== cmsig) {
+                        try { cur.candleSeries.setMarkers(cms); } catch (_) {}
+                        cur.candleSeries.__cwM = cms.length;
+                        cur.candleSeries.__cwMSig = cmsig;
+                    }
+                }
             }
             __applyList(cur.byKey, serList);
             __applyList(cur.byKey, init.volume_series);
@@ -1108,7 +1127,7 @@ def build_init_data(
     forecast_color: str = "#00ff00",
     forecast_type: str = "mean",
 ) -> dict:
-    from scripts.charts import _get_est_offset, _sma, _ema, _half_trend, _andean_oscillator, _anchored_vwap, _squeeze_detector, _exponential_envelopes, INDICATORS
+    from scripts.charts import _get_est_offset, _sma, _ema, calculate_updn, calculate_pivot_trend, _andean_oscillator, _anchored_vwap, _squeeze_detector, INDICATORS
     
      # Handle forecast data conversion from list/dict to pandas DataFrame
     if forecast_data is not None:
@@ -1259,8 +1278,8 @@ def build_init_data(
                 andean_series = [
                     {"type": "Histogram", "key": "andean_osc", "data": _oscd, "options": {"priceScaleId": "osc", "priceLineVisible": False, "lastValueVisible": False}},
                     # Signal line with slope-aware per-point coloring (same
-                    # mechanism as Half Trend / EMA 200): green while the
-                    # signal is rising, red otherwise. The first bar has no
+                    # mechanism as EMA 200): green while the signal is rising,
+                    # red otherwise. The first bar has no
                     # previous value to compare against.
                     {"type": "Line", "key": "andean_signal", "data": [
                         {
@@ -1288,28 +1307,6 @@ def build_init_data(
                 ema50_data = [{"time": cd[i]["time"], "value": ema50_vals[i - offset]} for i in range(offset, len(cd))]
                 if ema50_data:
                     series_list.append({"type": "Line", "key": "ema50", "data": ema50_data, "options": {"color": cfg.get("color", "#ab63fa"), "lineWidth": cfg.get("lineWidth", 2), "lastValueVisible": False, "priceLineVisible": False}})
-                continue
-            if name == "Exponential Envelopes":
-                # Exponential Envelopes indicator
-                up, dn = _exponential_envelopes(opens, closes, cfg.get("length", 50))
-                # Upper envelope - cyan if up > up[1], else pink
-                up_data = []
-                for i in range(len(cd)):
-                    color = "#00bcd4" if (i > 0 and up[i] > up[i - 1]) else "#e91e63"
-                    up_data.append({"time": cd[i]["time"], "value": up[i], "color": color})
-                series_list.append({
-                    "type": "Line", "key": "env_up", "data": up_data,
-                    "options": {"color": "#e91e63", "lineWidth": 2, "lastValueVisible": False, "priceLineVisible": False},
-                })
-                # Lower envelope - green if dn > dn[1], else red
-                dn_data = []
-                for i in range(len(cd)):
-                    color = "#00cc96" if (i > 0 and dn[i] > dn[i - 1]) else "#ef553b"
-                    dn_data.append({"time": cd[i]["time"], "value": dn[i], "color": color})
-                series_list.append({
-                    "type": "Line", "key": "env_dn", "data": dn_data,
-                    "options": {"color": "#ef553b", "lineWidth": 2, "lastValueVisible": False, "priceLineVisible": False},
-                })
                 continue
             if name == "Volume Profile":
                 vp_vols = []
@@ -1341,24 +1338,134 @@ def build_init_data(
                         },
                     })
                 continue
-            if name == "Half Trend":
-                # Half Trend (thinkscript logic): up segments green, down red.
-                mv, dirs = _half_trend(highs, lows, closes, cfg.get("amplitude", 2))
-                ht_data = [
-                    {
-                        "time": cd[i]["time"],
-                        "value": mv[i],
-                        "color": "#26a69a" if dirs[i] == 0 else "#ef5350",
-                    }
-                    for i in range(len(cd))
-                ]
+            if name == "Trend Reversal":
+                # ThinkScript UpDn Trend Reversal indicator: the UpDn line
+                # follows the active trend (green up / red down) and arrows
+                # mark confirmed trend flips (upSig below / dnSig above).
+                res = calculate_updn(
+                    pd.DataFrame({"high": highs, "low": lows, "close": closes}),
+                    cfg.get("amplitude", 3),
+                )
+                tr_data = []
+                tr_markers = []
+                for i in range(len(cd)):
+                    v = res["UpDn"].iat[i]
+                    trend = int(res["trend"].iat[i])
+                    if not pd.isna(v):
+                        tr_data.append({
+                            "time": cd[i]["time"],
+                            "value": float(v),
+                            "color": "#26a69a" if trend == 0 else "#ef5350",
+                        })
+                    if not pd.isna(res["upSig"].iat[i]):
+                        tr_markers.append({
+                            "time": cd[i]["time"],
+                            "position": "belowBar",
+                            "color": "#26a69a",
+                            "shape": "arrowUp",
+                        })
+                    if not pd.isna(res["dnSig"].iat[i]):
+                        tr_markers.append({
+                            "time": cd[i]["time"],
+                            "position": "aboveBar",
+                            "color": "#ef5350",
+                            "shape": "arrowDown",
+                        })
                 series_list.append({
-                    "type": "Line", "key": "trend",
-                    "data": ht_data,
-                    # Per-point colors are used by LWC >= 4.1; the default
-                    # here only covers data points without one.
-                    "options": {"color": "#26a69a", "lineWidth": cfg.get("lineWidth", 2), "priceLineVisible": False, "lastValueVisible": False, "crosshairMarkerVisible": False},
+                    "type": "Line",
+                    "key": "trend_reversal",
+                    "data": tr_data,
+                    "options": {
+                        "color": "#26a69a",
+                        "lineWidth": cfg.get("lineWidth", 2),
+                        "priceLineVisible": False,
+                        "lastValueVisible": False,
+                        "crosshairMarkerVisible": False,
+                    },
+                    "markers": tr_markers,
                 })
+                continue
+            if name == "Pivot Signals":
+                # Pivot Trend: WMA envelopes colored green when rising / red
+                # when falling, and Buy/Sell arrow markers anchored to the
+                # candlesticks.
+                pv = calculate_pivot_trend(
+                    pd.DataFrame({
+                        "open": opens,
+                        "high": highs,
+                        "low": lows,
+                        "close": closes,
+                    }),
+                    cfg.get("pivotLength", 2),
+                    cfg.get("length", 50),
+                )
+                bull_wma_data = []
+                bear_wma_data = []
+                pivot_markers = []
+                for i in range(len(cd)):
+                    t = cd[i]["time"]
+
+                    bull_v = pv["bullWMA"].iat[i]
+                    if not pd.isna(bull_v):
+                        bull_wma_data.append({
+                            "time": t,
+                            "value": float(bull_v),
+                            "color": "#26a69a" if pv["bullWMA_color"].iat[i] == "GREEN" else "#ef5350",
+                        })
+
+                    bear_v = pv["bearWMA"].iat[i]
+                    if not pd.isna(bear_v):
+                        bear_wma_data.append({
+                            "time": t,
+                            "value": float(bear_v),
+                            "color": "#26a69a" if pv["bearWMA_color"].iat[i] == "GREEN" else "#ef5350",
+                        })
+
+                    if bool(pv["buySignal"].iat[i]):
+                        pivot_markers.append({
+                            "time": t,
+                            "position": "belowBar",
+                            "color": "#26a69a",
+                            "shape": "arrowUp",
+                        })
+                    if bool(pv["sellSignal"].iat[i]):
+                        pivot_markers.append({
+                            "time": t,
+                            "position": "aboveBar",
+                            "color": "#ef5350",
+                            "shape": "arrowDown",
+                        })
+
+                if bull_wma_data:
+                    series_list.append({
+                        "type": "Line",
+                        "key": "pivot_bull_wma",
+                        "data": bull_wma_data,
+                        "options": {
+                            "color": "#26a69a",
+                            "lineWidth": 2,
+                            "priceLineVisible": False,
+                            "lastValueVisible": False,
+                            "crosshairMarkerVisible": False,
+                        },
+                    })
+                if bear_wma_data:
+                    series_list.append({
+                        "type": "Line",
+                        "key": "pivot_bear_wma",
+                        "data": bear_wma_data,
+                        "options": {
+                            "color": "#ef5350",
+                            "lineWidth": 2,
+                            "priceLineVisible": False,
+                            "lastValueVisible": False,
+                            "crosshairMarkerVisible": False,
+                        },
+                    })
+                for s in series_list:
+                    if s.get("key") == "candlestick":
+                        s["markers"] = list(s.get("markers") or []) + pivot_markers
+                        break
                 continue
             if name == "RSI":
                 period = cfg.get("period", 14)
@@ -1498,8 +1605,7 @@ def build_init_data(
             offset = period - 1
             if name == "EMA 200":
                 # Rising EMA (current value above the previous one) renders
-                # green, falling keeps the default #FF4D6D line color — the
-                # same up/down per-point coloring the Half Trend line uses.
+                # green, falling keeps the default #FF4D6D line color.
                 ema_pts = []
                 for i in range(offset, len(cd)):
                     vi = vals[i - offset]

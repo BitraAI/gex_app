@@ -24,7 +24,7 @@ _LANDING_DIR = os.path.join(_STATIC_DIR, "landing")
 
 _HERO_IMAGE = "Candlesticks.png"
 _FEATURES = [
-    ("Candlesticks.png", "Candlesticks", "Institutional charts: live streaming bars, Andean oscillator, Half Trend, VPVR — pan both axes, zoom anything."),
+    ("Candlesticks.png", "Candlesticks", "Institutional charts: live streaming bars, Andean oscillator, Trend Reversal, VPVR — pan both axes, zoom anything."),
     ("OrderFlow.png", "Walls", "Real-time ATM flow grid: book imbalance, absorption, and delta-weighted net flow, second by second."),
     ("TradeSignals.png", "Signals", "A strategy engine that scores every expiration and hands you ranked trade cards with reasoning attached."),
     ("Metrics.png", "Metrics", "GEX by strike, by expiration, flip points, and delta-weighted net flow — refreshed while the market breathes."),

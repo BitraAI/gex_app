@@ -43,7 +43,7 @@ The grid renders **eight** visible columns, in this order:
 | **Expiration** | REST option chain | Front (nearest) expiration for the ticker, via `get_ticker_expiration()`. |
 | **GEX Support** | REST chain, GEX | Put wall — the strike **below spot** with the largest absolute `put_gex` (dealer gamma exposure = OI × gamma); falls back to the largest put OI, then the highest candidate strike. |
 | **GEX Resistance** | REST chain, GEX | Call wall — the strike **above spot** with the largest absolute `call_gex`; falls back to the largest call OI, then the highest candidate strike. |
-| **OI + Vol Support** | REST chain (full recompute, ~300 s) | Highest-scoring **PUT-side** strike below spot: `Score(K) = OI_put(K) × 0.30 + Volume_put(K) × 0.70`, summed across the nearest 4 active expirations. |
+| **OI + Vol Support** | REST chain (full recompute, ~300 s) | Highest-scoring **PUT-side** strike below spot: `Score(K) = OI_put(K) × 0.60 + Volume_put(K) × 0.40`, summed across the nearest 4 active expirations. |
 | **OI + Vol Resistance** | REST chain (full recompute, ~300 s) | Same composite on the **CALL side** above spot (`oi_vol_resistance`). |
 | **MTF_Signal** | 15m + 4h candle caches (`scripts/walls.py`) | Multi-timeframe `BUY` / `SELL` / blank signal: 4h close vs EMA 200 trend, 15m ADX > 20 with RSI > 55 / < 45 momentum, and 15m close breaking the prior 20-bar high/low. Cached per ticker for 60 s (`_GOLD_SIGNAL_REFRESH_SECS`). |
 

@@ -53,7 +53,7 @@ def render_candlesticks_frag():
     _status = None
     
     # Build Support/Resistance display text — OI + Vol composite levels
-    # (highest-scoring strike of OI x 0.30 + Volume x 0.70 per strike)
+    # (highest-scoring strike of OI x 0.60 + Volume x 0.40 per strike)
     support_text = ""
     if oi_vol_support is not None:
         support_text = f"Support: {oi_vol_support:.2f} "
@@ -98,11 +98,11 @@ def render_candlesticks_frag():
                 s["candle_timeframe"] = timeframe
 
         with row2:
-            indicator_options = ["SMA 20", "SMA 50", "EMA 20", "EMA 50", "EMA 200", "RSI", "Supertrend", "ADX", "Volume Profile", "VWAP", "Half Trend", "Volume", "Andean Squeeze", "Exponential Envelopes"]
+            indicator_options = ["SMA 20", "SMA 50", "EMA 20", "EMA 50", "EMA 200", "RSI", "Supertrend", "ADX", "Volume Profile", "VWAP", "Trend Reversal", "Pivot Signals", "Volume", "Andean Squeeze"]
             selected_indicators = st.multiselect(
                 "Indicators",
                 indicator_options,
-                default=["Andean Squeeze", "Exponential Envelopes", "Supertrend"],
+                default=["Andean Squeeze", "Pivot Signals", "Trend Reversal"],
                 label_visibility="collapsed",
                 key=f"candle_indicators_{symbol}",
             )

@@ -1,4 +1,5 @@
 import numpy as np
+import pandas as pd
 import plotly.graph_objects as go
 from typing import Any, Optional
 import pandas_ta_classic as ta
@@ -1356,13 +1357,13 @@ INDICATORS = {
     "SMA 50": {"period": 50, "color": "#FF8C42", "lineWidth": 2},
     "EMA 20": {"period": 20, "color": "#00D5FF", "lineWidth": 2},
     "EMA 200": {"period": 200, "color": "#FF4D6D", "lineWidth": 2},
-    "Half Trend": {"amplitude": 2},
+    "Trend Reversal": {"amplitude": 3},
+    "Pivot Signals": {"pivotLength": 2, "length": 50},
     "Volume": {},
     "Andean Squeeze": {"length": 50, "sigLength": 9},
     "EMA 50": {"period": 50, "color": "#FFD700", "lineWidth": 2},
     "Volume Profile": {},
     "VWAP": {"color": "#9400D3", "lineWidth": 2},
-    "Exponential Envelopes": {"length": 50},
     "RSI": {"period": 14, "color": "#00C853", "lineWidth": 2},
     "Supertrend": {"length": 10, "multiplier": 3.0, "color": "#FFA500", "lineWidth": 2},
     "ADX": {"length": 14, "color": "#FFD54F", "lineWidth": 2},
@@ -1436,119 +1437,385 @@ def _iv_color_scale(values: list[float]) -> list[str]:
     return colors
 
 
-def _half_trend(
-    highs: list[float],
-    lows: list[float],
-    closes: list[float],
-    amplitude: int = 2,
-) -> tuple[list[float], list[int]]:
-    """Half Trend indicator — direct translation of the user's thinkscript
-    logic.
-
-    Per bar (Amplitude-period windows, expanding during warm-up so the line
-    is defined from the first bar):
-
-        lowpricei  = Lowest(low, Amplitude)
-        highpricei = Highest(high, Amplitude)
-        lowma      = average(low, Amplitude)
-        highma     = average(high, Amplitude)
-
-        nexttrend == 1: maxlowprice = Max(lowpricei, maxlowprice[1]);
-            flip to a downtrend (trend = 1, nexttrend = 0,
-            minhighprice = highpricei) when highma < maxlowprice[1]
-            and close < low[1]
-        nexttrend == 0: minhighprice = Min(highpricei, minhighprice[1]);
-            flip to an uptrend (trend = 0, nexttrend = 1,
-            maxlowprice = lowpricei) when lowma > minhighprice[1]
-            and close > high[1]
-
-        trend == 0: up = (flip from a downtrend) ? dn[1] : Max(maxlowprice[1], up[1]); dn = 0
-        trend == 1: dn = (flip from an uptrend) ? up[1] : Min(minhighprice, dn[1]); up = 0
-        halftrend = up > 0 ? up : dn
-
-    Conditions read [1] (previous-bar) state, so each branch snapshots its
-    previous values before updating. The thinkscript's platform zero
-    defaults would trap Max/Min at 0 for positive prices, so the recursion
-    is seeded from the first bar (as the original Pine source does via
-    `nz(low[1])` / `nz(high[1])` anchors), and `low[1]` / `high[1]` reads
-    before the first bar are treated as absent.
-
-    Returns (halftrend values, trend per bar) — trend is 0 for the up (green)
-    side and 1 for the down (red) side; both lists align with the inputs.
+def calculate_updn(
+    df: pd.DataFrame,
+    amplitude: int = 3
+) -> pd.DataFrame:
     """
-    amplitude = max(1, int(amplitude))
-    n = len(closes)
-    if n == 0:
-        return [], []
+    Python conversion of ThinkScript UpDn Trend Indicator.
 
-    low_i: list[float] = []    # lowpricei
-    high_i: list[float] = []   # highpricei
-    low_ma: list[float] = []   # lowma
-    high_ma: list[float] = []  # highma
+    Required columns:
+        high, low, close
+
+    Returns:
+        highPrice, lowPrice, highma, lowma,
+        trend, nextTrend, maxLowPrice, minHighPrice,
+        up, dn, UpDn, upSig, dnSig
+    """
+
+    df = df.copy()
+
+    high = df["high"].astype(float)
+    low = df["low"].astype(float)
+    close = df["close"].astype(float)
+
+    n = len(df)
+
+    # Rolling calculations
+    highPrice = high.rolling(amplitude, min_periods=amplitude).max()
+    lowPrice = low.rolling(amplitude, min_periods=amplitude).min()
+
+    highma = high.rolling(amplitude, min_periods=amplitude).mean()
+    lowma = low.rolling(amplitude, min_periods=amplitude).mean()
+
+    # Initialize persistent state arrays
+    trend = np.zeros(n, dtype=int)
+    nextTrend = np.zeros(n, dtype=int)
+
+    maxLowPrice = np.full(n, np.nan)
+    minHighPrice = np.full(n, np.nan)
+
+    up = np.full(n, np.nan)
+    dn = np.full(n, np.nan)
+
+    UpDn = np.full(n, np.nan)
+    upSig = np.full(n, np.nan)
+    dnSig = np.full(n, np.nan)
+
+    # Main calculation loop
     for i in range(n):
-        a = max(0, i - amplitude + 1)
-        lo_w = lows[a:i + 1]
-        hi_w = highs[a:i + 1]
-        low_i.append(min(lo_w))
-        high_i.append(max(hi_w))
-        low_ma.append(sum(lo_w) / len(lo_w))
-        high_ma.append(sum(hi_w) / len(hi_w))
 
-    # Recursive state, seeded from the first bar.
-    next_trend = 0
-    trend = 0
-    max_low_price = lows[0]
-    min_high_price = highs[0]
-    up = 0.0
-    dn = 0.0
+        # Previous candle values
+        prevLow = low.iloc[i - 1] if i > 0 else low.iloc[i]
+        prevHigh = high.iloc[i - 1] if i > 0 else high.iloc[i]
 
-    vals: list[float] = [0.0] * n
-    dirs: list[int] = [0] * n
+        # First bar initialization
+        if i == 0:
 
-    for i in range(n):
-        prev_trend = trend
-        prev_next_trend = next_trend
-        prev_max_low = max_low_price
-        prev_min_high = min_high_price
-        prev_up = up
-        prev_dn = dn
+            trend[i] = 0
+            nextTrend[i] = 0
 
-        # --- nexttrend / maxlowprice / minhighprice state machine ---
-        if i >= amplitude and prev_next_trend == 1:
-            max_low_price = max(low_i[i], max_low_price)
-            if high_ma[i] < prev_max_low and closes[i] < lows[i - 1]:
-                trend = 1
-                next_trend = 0
-                min_high_price = high_i[i]
-        elif prev_next_trend == 0:
-            min_high_price = min(high_i[i], min_high_price)
+            maxLowPrice[i] = low.iloc[i]
+            minHighPrice[i] = high.iloc[i]
+
+        elif nextTrend[i - 1] == 1:
+
+            previousMaxLow = maxLowPrice[i - 1]
+
             if (
-                low_ma[i] > prev_min_high
-                and i > 0
-                and closes[i] > highs[i - 1]
+                not np.isnan(highma.iloc[i])
+                and highma.iloc[i] < max(
+                    lowPrice.iloc[i], previousMaxLow
+                )
+                and close.iloc[i] < prevLow
             ):
-                trend = 0
-                next_trend = 1
-                max_low_price = low_i[i]
 
-        # --- up / dn line state machine ---
-        if trend == 0:
-            if prev_trend != 0:
-                up = prev_dn
+                trend[i] = 1
+                nextTrend[i] = 0
+
+                maxLowPrice[i] = max(
+                    lowPrice.iloc[i], previousMaxLow
+                )
+
+                minHighPrice[i] = highPrice.iloc[i]
+
             else:
-                up = max(prev_max_low, prev_up)
-            dn = 0.0
-        elif prev_trend != 1:
-            dn = prev_up
-            up = 0.0
-        elif trend == 1:
-            dn = min(min_high_price, prev_dn)
-            up = prev_up
 
-        vals[i] = up if up > 0 else dn
-        dirs[i] = trend
+                trend[i] = trend[i - 1]
+                nextTrend[i] = 1
 
-    return vals, dirs
+                maxLowPrice[i] = max(
+                    lowPrice.iloc[i], previousMaxLow
+                )
+
+                minHighPrice[i] = minHighPrice[i - 1]
+
+        else:
+
+            previousMinHigh = minHighPrice[i - 1]
+
+            if (
+                not np.isnan(lowma.iloc[i])
+                and lowma.iloc[i] > min(
+                    highPrice.iloc[i], previousMinHigh
+                )
+                and close.iloc[i] > prevHigh
+            ):
+
+                trend[i] = 0
+                nextTrend[i] = 1
+
+                maxLowPrice[i] = lowPrice.iloc[i]
+
+                minHighPrice[i] = min(
+                    highPrice.iloc[i], previousMinHigh
+                )
+
+            else:
+
+                trend[i] = trend[i - 1]
+                nextTrend[i] = 0
+
+                maxLowPrice[i] = maxLowPrice[i - 1]
+
+                minHighPrice[i] = min(
+                    highPrice.iloc[i], previousMinHigh
+                )
+
+        # Up / Down calculations
+        if i == 0:
+
+            up[i] = maxLowPrice[i]
+            dn[i] = 0.0
+
+        elif trend[i] == 0:
+
+            up[i] = (
+                dn[i - 1]
+                if trend[i - 1] != 0
+                else max(maxLowPrice[i], up[i - 1])
+            )
+
+            dn[i] = dn[i - 1]
+
+        else:
+
+            up[i] = up[i - 1]
+
+            dn[i] = (
+                up[i - 1]
+                if trend[i - 1] != 1
+                else min(minHighPrice[i], dn[i - 1])
+            )
+
+        # Main indicator line
+        UpDn[i] = up[i] if trend[i] == 0 else dn[i]
+
+        # Reversal signals
+        if i > 0:
+
+            if trend[i] == 0 and trend[i - 1] != 0:
+                upSig[i] = UpDn[i]
+
+            if trend[i - 1] == 0 and trend[i] != 0:
+                dnSig[i] = UpDn[i]
+
+    # Add results to DataFrame
+    df["highPrice"] = highPrice
+    df["lowPrice"] = lowPrice
+    df["highma"] = highma
+    df["lowma"] = lowma
+
+    df["trend"] = trend
+    df["nextTrend"] = nextTrend
+
+    df["maxLowPrice"] = maxLowPrice
+    df["minHighPrice"] = minHighPrice
+
+    df["up"] = up
+    df["dn"] = dn
+
+    df["UpDn"] = UpDn
+
+    df["upSig"] = upSig
+    df["dnSig"] = dnSig
+
+    return df
+
+
+def calculate_pivot_trend(
+    df: pd.DataFrame,
+    pivotLength: int = 2,
+    length: int = 50
+) -> pd.DataFrame:
+
+    df = df.copy()
+
+    high = df["high"].astype(float)
+    low = df["low"].astype(float)
+    close = df["close"].astype(float)
+    open_price = df["open"].astype(float)
+
+    n = len(df)
+
+    # ----------------------------------
+    # 1. Pivot High and Pivot Low
+    # ----------------------------------
+
+    pivotHigh = high == high.rolling(
+        pivotLength, min_periods=pivotLength
+    ).max()
+
+    pivotLow = low == low.rolling(
+        pivotLength, min_periods=pivotLength
+    ).min()
+
+    # ----------------------------------
+    # 2. Latest Pivot Levels (internal)
+    # ----------------------------------
+
+    latest_resistance = np.nan
+    latest_support = np.nan
+
+    # ----------------------------------
+    # 3. Trend State
+    # ----------------------------------
+
+    bullish = np.zeros(n, dtype=bool)
+    bearish = np.zeros(n, dtype=bool)
+
+    trend = np.zeros(n, dtype=int)
+
+    buySignal = np.zeros(n, dtype=bool)
+    sellSignal = np.zeros(n, dtype=bool)
+
+    # ----------------------------------
+    # 4. Weighted Exponential Envelopes
+    # ----------------------------------
+
+    alpha = 1.0 / (length + 1)
+
+    bullRaw = np.full(n, np.nan)
+    bearRaw = np.full(n, np.nan)
+
+    for i in range(n):
+
+        # Previous pivot levels (internal only — used for trend signals)
+        prev_resistance = latest_resistance
+        prev_support = latest_support
+
+        # Update latest resistance / support from the current pivot
+        if pivotHigh.iloc[i]:
+            latest_resistance = high.iloc[i]
+
+        if pivotLow.iloc[i]:
+            latest_support = low.iloc[i]
+
+        # Trend conditions use previous pivot levels
+        bullish[i] = (
+            not np.isnan(prev_resistance)
+            and close.iloc[i] > prev_resistance
+        )
+
+        bearish[i] = (
+            not np.isnan(prev_support)
+            and close.iloc[i] < prev_support
+        )
+
+        # Persistent trend state
+        if bullish[i]:
+            trend[i] = 1
+
+        elif bearish[i]:
+            trend[i] = -1
+
+        elif i > 0:
+            trend[i] = trend[i - 1]
+
+        else:
+            trend[i] = 0
+
+        # BUY / SELL signals
+        previous_trend = trend[i - 1] if i > 0 else 0
+
+        buySignal[i] = (
+            trend[i] == 1 and previous_trend != 1
+        )
+
+        sellSignal[i] = (
+            trend[i] == -1 and previous_trend != -1
+        )
+
+        # ----------------------------------
+        # 5. Bull Raw / Bear Raw
+        # ----------------------------------
+
+        if i == 0:
+            bullRaw[i] = max(
+                close.iloc[i], open_price.iloc[i]
+            )
+
+            bearRaw[i] = min(
+                close.iloc[i], open_price.iloc[i]
+            )
+
+        else:
+            bullRaw[i] = max(
+                max(close.iloc[i], open_price.iloc[i]),
+                bullRaw[i - 1] - alpha * (
+                    bullRaw[i - 1] - close.iloc[i]
+                )
+            )
+
+            bearRaw[i] = min(
+                min(close.iloc[i], open_price.iloc[i]),
+                bearRaw[i - 1] + alpha * (
+                    close.iloc[i] - bearRaw[i - 1]
+                )
+            )
+
+    # ----------------------------------
+    # 6. Weighted Moving Average
+    # ----------------------------------
+
+    bullWMA = pd.Series(bullRaw, index=df.index).rolling(
+        length, min_periods=length
+    ).apply(
+        lambda x: np.dot(
+            x, np.arange(1, length + 1)
+        ) / (length * (length + 1) / 2),
+        raw=True
+    )
+
+    bearWMA = pd.Series(bearRaw, index=df.index).rolling(
+        length, min_periods=length
+    ).apply(
+        lambda x: np.dot(
+            x, np.arange(1, length + 1)
+        ) / (length * (length + 1) / 2),
+        raw=True
+    )
+
+    # ----------------------------------
+    # 7. Add Results to DataFrame
+    # ----------------------------------
+
+    df["bullish"] = bullish
+    df["bearish"] = bearish
+
+    df["trend"] = trend
+
+    df["buySignal"] = buySignal
+    df["sellSignal"] = sellSignal
+
+    df["Buy"] = np.where(
+        buySignal, low, np.nan
+    )
+
+    df["Sell"] = np.where(
+        sellSignal, high, np.nan
+    )
+
+    df["bullRaw"] = bullRaw
+    df["bearRaw"] = bearRaw
+
+    df["bullWMA"] = bullWMA
+    df["bearWMA"] = bearWMA
+
+    # Envelope direction
+    df["bullWMA_color"] = np.where(
+        bullWMA > bullWMA.shift(1),
+        "GREEN",
+        "RED"
+    )
+
+    df["bearWMA_color"] = np.where(
+        bearWMA > bearWMA.shift(1),
+        "GREEN",
+        "RED"
+    )
+
+    return df
 
 
 # RTH session open in seconds-of-day (ET wall-clock), 9:30 ET = 34200s.
@@ -1621,9 +1888,8 @@ def _andean_core(
     closes: list[float],
     length: int = 50,
 ) -> tuple[list[float], list[float], list[float], list[float]]:
-    """Shared recursive-envelope core of the Andean Oscillator and the
-    Exponential Envelopes indicator (identical up1/up2/dn1/dn2 recursion
-    seeded from the first close).
+    """Shared recursive-envelope core of the Andean Oscillator
+    (up1/up2/dn1/dn2 recursion seeded from the first close).
 
     Returns (up1, up2, dn1, dn2), each the same length as ``closes``.
     """
@@ -1654,7 +1920,7 @@ def _andean_powers(
     dn2: list[float],
 ) -> tuple[list[float], list[float]]:
     """Bull (lower-envelope) / bear (upper-envelope) statistical powers
-    sqrt(E[x^2] - E[x]^2) shared by both envelope-based indicators."""
+    sqrt(E[x^2] - E[x]^2) used by the Andean Oscillator."""
     bull = []
     bear = []
     for u1, u2, d1, d2 in zip(up1, up2, dn1, dn2):
@@ -1683,26 +1949,6 @@ def _andean_oscillator(
         sig = o if i == 0 else signal[-1] + sigAlpha * (o - signal[-1])
         signal.append(sig)
     return osc, signal
-
-
-def _exponential_envelopes(
-    opens: list[float],
-    closes: list[float],
-    length: int = 50,
-) -> tuple[list[float], list[float]]:
-    """Exponential Envelopes indicator (ThinkScript logic), sharing the
-    Andean core recursion: the up line rides the lower envelope plus its
-    statistical power, the dn line the upper envelope minus its power.
-
-    Returns (up_line, dn_line).
-    """
-    up1, up2, dn1, dn2 = _andean_core(opens, closes, length)
-    if not up1:
-        return [], []
-    bull, bear = _andean_powers(up1, up2, dn1, dn2)
-    up = [u1 - b for u1, b in zip(up1, bear)]
-    dn = [d1 + u for d1, u in zip(dn1, bull)]
-    return up, dn
 
 
 def _squeeze_detector(closes, highs, lows, sqzLength=20, highDev=2.0, midDev=1.5, lowDev=1.0):

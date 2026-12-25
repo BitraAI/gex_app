@@ -157,7 +157,7 @@ def compute_analytics(
 
     # OI + Volume composite levels.  OTM window (20 strikes around ATM);
     # the strike is picked by the weighted composite score:
-    #   Score = (OI x 0.30) + (Volume x 0.70)
+    #   Score = (OI x 0.60) + (Volume x 0.40)
     # OI and Volume per strike are the SUMS across the nearest 4 active
     # expirations (``strikes`` is aggregated from the output of
     # _filter_active_expirations(max_exp=4), see aggregate_by_strike).
@@ -170,7 +170,7 @@ def compute_analytics(
         above_atm = [s for s in strikes if atm_strike <= s["strike"] <= atm_strike + 20]
         top_call_oi_vol = max(
             (s for s in above_atm if s["strike"] > spot),
-            key=lambda s: (s["call_oi"] * 0.30 + s["call_volume"] * 0.70),
+            key=lambda s: (s["call_oi"] * 0.60 + s["call_volume"] * 0.40),
             default=None,
         )
         if top_call_oi_vol:
@@ -178,7 +178,7 @@ def compute_analytics(
         below_atm = [s for s in strikes if atm_strike - 20 <= s["strike"] <= atm_strike]
         top_put_oi_vol = max(
             (s for s in below_atm if s["strike"] < spot),
-            key=lambda s: (s["put_oi"] * 0.30 + s["put_volume"] * 0.70),
+            key=lambda s: (s["put_oi"] * 0.60 + s["put_volume"] * 0.40),
             default=None,
         )
         if top_put_oi_vol:
