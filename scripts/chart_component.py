@@ -1346,25 +1346,29 @@ def build_init_data(
                     pd.DataFrame({"high": highs, "low": lows, "close": closes}),
                     cfg.get("amplitude", 3),
                 )
+                updn_vals = res["UpDn"].to_numpy()
+                trend_vals = res["trend"].to_numpy()
+                up_sig_vals = res["upSig"].to_numpy()
+                dn_sig_vals = res["dnSig"].to_numpy()
                 tr_data = []
                 tr_markers = []
                 for i in range(len(cd)):
-                    v = res["UpDn"].iat[i]
-                    trend = int(res["trend"].iat[i])
+                    v = updn_vals[i]
+                    trend = int(trend_vals[i])
                     if not pd.isna(v):
                         tr_data.append({
                             "time": cd[i]["time"],
                             "value": float(v),
                             "color": "#26a69a" if trend == 0 else "#ef5350",
                         })
-                    if not pd.isna(res["upSig"].iat[i]):
+                    if not pd.isna(up_sig_vals[i]):
                         tr_markers.append({
                             "time": cd[i]["time"],
                             "position": "belowBar",
                             "color": "#26a69a",
                             "shape": "arrowUp",
                         })
-                    if not pd.isna(res["dnSig"].iat[i]):
+                    if not pd.isna(dn_sig_vals[i]):
                         tr_markers.append({
                             "time": cd[i]["time"],
                             "position": "aboveBar",
@@ -1399,36 +1403,42 @@ def build_init_data(
                     cfg.get("pivotLength", 2),
                     cfg.get("length", 50),
                 )
+                bull_wma_vals = pv["bullWMA"].to_numpy()
+                bear_wma_vals = pv["bearWMA"].to_numpy()
+                bull_color_vals = pv["bullWMA_color"].to_numpy()
+                bear_color_vals = pv["bearWMA_color"].to_numpy()
+                buy_sig_vals = pv["buySignal"].to_numpy()
+                sell_sig_vals = pv["sellSignal"].to_numpy()
                 bull_wma_data = []
                 bear_wma_data = []
                 pivot_markers = []
                 for i in range(len(cd)):
                     t = cd[i]["time"]
 
-                    bull_v = pv["bullWMA"].iat[i]
+                    bull_v = bull_wma_vals[i]
                     if not pd.isna(bull_v):
                         bull_wma_data.append({
                             "time": t,
                             "value": float(bull_v),
-                            "color": "#26a69a" if pv["bullWMA_color"].iat[i] == "GREEN" else "#ef5350",
+                            "color": "#26a69a" if bull_color_vals[i] == "GREEN" else "#ef5350",
                         })
 
-                    bear_v = pv["bearWMA"].iat[i]
+                    bear_v = bear_wma_vals[i]
                     if not pd.isna(bear_v):
                         bear_wma_data.append({
                             "time": t,
                             "value": float(bear_v),
-                            "color": "#26a69a" if pv["bearWMA_color"].iat[i] == "GREEN" else "#ef5350",
+                            "color": "#26a69a" if bear_color_vals[i] == "GREEN" else "#ef5350",
                         })
 
-                    if bool(pv["buySignal"].iat[i]):
+                    if bool(buy_sig_vals[i]):
                         pivot_markers.append({
                             "time": t,
                             "position": "belowBar",
                             "color": "#26a69a",
                             "shape": "arrowUp",
                         })
-                    if bool(pv["sellSignal"].iat[i]):
+                    if bool(sell_sig_vals[i]):
                         pivot_markers.append({
                             "time": t,
                             "position": "aboveBar",

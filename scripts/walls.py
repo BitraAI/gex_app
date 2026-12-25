@@ -99,8 +99,7 @@ _WALL_FULL_RECOMPUTE_INTERVAL = 300.0  # sec — full analytics refresh
 
 # Multi-timeframe (15m / 4h) gold signal shared by the Order Flow grid
 # column and Telegram MTF alerts.  The rule set uses 15m momentum (ADX + RSI),
-# 4h trend (close vs EMA 200) and a 20-bar 15m breakout; df_1h is accepted for
-# signature compatibility but not used.
+# 4h trend (close vs EMA 200) and a 20-bar 15m breakout.
 MTF_LOAD_TIMEFRAMES = ("15m", "4h")
 # Only compute the indicators each timeframe's rule actually reads: ADX is
 # the most expensive pandas_ta call, so the 4h/daily frames skip it and the
@@ -236,7 +235,6 @@ def _prepare_signal_frame(
 
 def gold_trading_signal(
     df_15m: pd.DataFrame,
-    df_1h: pd.DataFrame,
     df_4h: pd.DataFrame,
 ) -> str | None:
     """Multi-timeframe BUY/SELL signal.
@@ -245,8 +243,7 @@ def gold_trading_signal(
     * 15m ADX > 20 plus RSI > 55 / < 45 confirms momentum.
     * 15m close breaking the prior 20-bar high/low confirms entry.
 
-    Returns ``"BUY"``, ``"SELL"`` or ``None``.  ``df_1h`` is accepted for
-    signature compatibility; the current rule set does not use it.
+    Returns ``"BUY"``, ``"SELL"`` or ``None``.
     """
     try:
         if df_15m is None or df_15m.empty or df_4h is None or df_4h.empty:
@@ -372,7 +369,7 @@ def _load_signal_frame(
         df, MTF_FRAME_INDICATORS.get(timeframe, ("ema_200", "rsi", "adx"))
     )
 
-    # The 1h/4h frames follow the app's shared TIMEFRAMES schema (backed by
+    # The 4h frame follows the app's shared TIMEFRAMES schema (backed by
     # Schwab 15m/30m bars), so the signal lines up with the Candlesticks tab.
     # If a cache still has fewer than ~200 bars for EMA(200), fall back to
     # the daily EMA(200) as the higher-timeframe trend filter. The daily
@@ -394,7 +391,7 @@ def _compute_gold_signal(ticker: str, client=None) -> str | None:
         data_symbol = _data_symbol(ticker)
         df_15m = _load_signal_frame(data_symbol, "15m", client)
         df_4h = _load_signal_frame(data_symbol, "4h", client)
-        return gold_trading_signal(df_15m, pd.DataFrame(), df_4h)
+        return gold_trading_signal(df_15m, df_4h)
     except Exception:
         logger.debug("gold_trading_signal failed for %s", ticker, exc_info=True)
         return None

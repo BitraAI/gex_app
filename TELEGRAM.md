@@ -5,8 +5,7 @@ independent rule sets evaluated for every ticker in `ticker_list`:
 
 - **GEX wall-zone alerts** — spot sitting within `spacing / 4` of a Put or
   Call wall, gated by 1m RSI (`< 30` for BUY CALL, `> 70` for BUY PUT).
-- **Multi-timeframe BUY/SELL signals** — 15m momentum and the 4h trend (the
-  1h argument is accepted but unused).
+- **Multi-timeframe BUY/SELL signals** — 15m momentum and the 4h trend.
 
 Configuration, generation, and sending are handled by
 `scripts/telegram_alerts.py`; the send hook fires from the Walls
@@ -81,7 +80,7 @@ worker thread. It evaluates this rule set, implemented by
 `gold_trading_signal` column):
 
 ```python
-def gold_trading_signal(df_15m, df_1h, df_4h):
+def gold_trading_signal(df_15m, df_4h):
     # 1. Higher timeframe trend (4h)
     bullish_trend = df_4h["close"].iloc[-1] > df_4h["ema_200"].iloc[-1]
     bearish_trend = df_4h["close"].iloc[-1] < df_4h["ema_200"].iloc[-1]
@@ -115,15 +114,12 @@ Scan cadence in `scripts/telegram_alerts.py`:
 
 `adx` = `ta.adx(high, low, close, length=MTF_ADX_LENGTH)`, `rsi` = `ta.rsi(close, length=MTF_RSI_LENGTH)` and `ema_200` = `ta.ema(close, length=MTF_EMA_LENGTH)`.
 
-`df_1h` is accepted by the signature but the current rule set does not use it,
-so the scanner only loads the 15m and 4h frames.
-
 Candle data comes from the shared `candles/*.parquet` cache. A stale/empty
 timeframe is refreshed with `fetch_candles_smart()` through the same path the
 Candlesticks tab uses. The `15m` and `4h` frames follow the app's shared
 `TIMEFRAMES` schema, so the alert lines up with what the Candlesticks tab
-shows (`1h` is not loaded because the MTF rule set does not use it; the
-wall-zone rules load `1m` with RSI only). If the 4h
+shows (only the 15m/4h frames are loaded for MTF; the wall-zone rules load
+`1m` with RSI only). If the 4h
 cache has fewer than ~200 bars, the daily EMA 200 is used as the
 higher-timeframe trend filter instead.
 

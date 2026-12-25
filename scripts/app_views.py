@@ -138,7 +138,7 @@ def render_metrics(analytics: dict, spot: float, last_refresh: Optional[datetime
         unsafe_allow_html=True,
     )
 
-    c1, c2, c3 = st.columns([1, 2, 1])
+    _, c2, c3 = st.columns([1, 2, 1])
 
     em = analytics.get('expected_move')
     if em:

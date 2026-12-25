@@ -402,7 +402,6 @@ def generate_telegram_alerts(
             df_rsi = _load_signal_frame(
                 data_symbol, WALL_ALERT_RSI_TIMEFRAME, client
             )
-            df_1h = pd.DataFrame()  # signature compatibility; rule set unused
 
             # Context fields: net GEX, ATM strike/premium, and GEX walls.
             # The snapshot is read through the service passed in from the
@@ -504,7 +503,7 @@ def generate_telegram_alerts(
             ):
                 continue
 
-            signal = gold_trading_signal(df_15m, df_1h, df_4h)
+            signal = gold_trading_signal(df_15m, df_4h)
             if signal is None:
                 _mtf_state_clear(display)
                 continue
@@ -547,17 +546,6 @@ def generate_telegram_alerts(
             logger.exception("Telegram signal evaluation failed for %s", display)
 
     return result
-
-
-def generate_mtf_telegram_alerts(
-    tickers: list[str] | None = None,
-    client=None,
-    atm_svc=None,
-) -> list[str]:
-    """MTF-only view of :func:`generate_telegram_alerts` (compat wrapper)."""
-    return generate_telegram_alerts(
-        tickers=tickers, client=client, atm_svc=atm_svc
-    )["mtf"]
 
 
 def _mtf_scan_worker(tickers: list[str], client, atm_svc=None) -> None:

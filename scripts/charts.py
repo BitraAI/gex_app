@@ -149,38 +149,73 @@ def _premium_lwc_series(df: Any) -> list[dict[str, Any]]:
     if not {"datetime", "close", "volume"}.issubset(df.columns):
         return []
 
-    from datetime import datetime, timezone
-    from zoneinfo import ZoneInfo
+    ts_col = df["datetime"]
+    if pd.api.types.is_numeric_dtype(ts_col):
+        ts_ms = pd.to_numeric(ts_col, errors="coerce").astype("float64").to_numpy()
+    else:
+        # Rare non-numeric path (datetime/Timestamp objects): mirror the
+        # original conversion semantics without paying it on cached frames.
+        ts_vals = []
+        for v in ts_col.tolist():
+            try:
+                if hasattr(v, "timestamp"):
+                    ts_vals.append(float(v.timestamp()) * 1000.0)
+                else:
+                    ts_vals.append(float(v))
+            except (TypeError, ValueError, OSError):
+                ts_vals.append(np.nan)
+        ts_ms = np.asarray(ts_vals, dtype="float64")
 
-    from scripts._utils import is_market_open
+    close = pd.to_numeric(df["close"], errors="coerce").astype("float64").to_numpy()
+    volume = pd.to_numeric(df["volume"], errors="coerce").astype("float64").to_numpy()
 
-    et_tz = ZoneInfo("America/New_York")
-    rows: list[tuple[Any, int, float]] = []
-    for row in df.to_dict("records"):
-        try:
-            raw_ts = row.get("datetime")
-            if hasattr(raw_ts, "timestamp"):
-                ts_ms = float(raw_ts.timestamp()) * 1000.0
-            else:
-                ts_ms = float(raw_ts)
-            close = float(row.get("close") or 0.0)
-            volume = float(row.get("volume") or 0.0)
-        except (TypeError, ValueError):
-            continue
-        if not (np.isfinite(close) and np.isfinite(volume) and np.isfinite(ts_ms)):
-            continue
-        dt_utc = datetime.fromtimestamp(ts_ms / 1000.0, tz=timezone.utc)
-        if not is_market_open(dt_utc):
-            continue
-        dt_et = dt_utc.astimezone(et_tz)
-        lwc_time = int(dt_et.replace(tzinfo=timezone.utc).timestamp())
-        premium_k = close * volume * 100.0 / 1e3
-        rows.append((dt_et.date(), lwc_time, premium_k))
-
-    if not rows:
+    valid = np.isfinite(ts_ms) & np.isfinite(close) & np.isfinite(volume)
+    if not valid.any():
         return []
-    latest_date = max(date for date, _, _ in rows)
-    by_time = {ts: val for date, ts, val in rows if date == latest_date}
+    ts_ms, close, volume = ts_ms[valid], close[valid], volume[valid]
+
+    # Regular-session filter, matching scripts._utils.is_market_open():
+    # 09:30-16:00 ET, Mon-Fri, excluding the holiday tables.
+    from scripts._utils import _MARKET_HOLIDAYS, _OBSERVED_MONDAY_HOLIDAYS
+
+    ts_et = (
+        pd.to_datetime(ts_ms, unit="ms", utc=True)
+        .tz_convert("America/New_York")
+        .tz_localize(None)
+    )
+    weekday = np.asarray(ts_et.weekday)
+    month = np.asarray(ts_et.month)
+    day = np.asarray(ts_et.day)
+    hour = np.asarray(ts_et.hour)
+    minute = np.asarray(ts_et.minute)
+    is_holiday = np.fromiter(
+        ((int(m), int(d)) in _MARKET_HOLIDAYS for m, d in zip(month, day)),
+        dtype=bool,
+        count=len(month),
+    )
+    is_observed = (weekday == 0) & np.fromiter(
+        ((int(m), int(d)) in _OBSERVED_MONDAY_HOLIDAYS
+         for m, d in zip(month, day)),
+        dtype=bool,
+        count=len(month),
+    )
+    time_ok = ((hour > 9) | ((hour == 9) & (minute >= 30))) & (hour < 16)
+    open_mask = (weekday < 5) & ~is_holiday & ~is_observed & time_ok
+    if not open_mask.any():
+        return []
+
+    et_open = ts_et[open_mask]
+    dates = et_open.to_numpy().astype("datetime64[D]")
+    session = dates == dates.max()
+    # ET wall-clock time encoded as UTC epoch seconds for Lightweight Charts.
+    session_times = (
+        et_open.to_numpy()[session]
+        .astype("datetime64[s]")
+        .astype(np.int64)
+        .tolist()
+    )
+    premium_k = close[open_mask][session] * volume[open_mask][session] * 100.0 / 1e3
+    by_time = dict(zip(session_times, premium_k.tolist()))
     return [{"time": ts, "value": by_time[ts]} for ts in sorted(by_time)]
 
 
@@ -1482,12 +1517,20 @@ def calculate_updn(
     upSig = np.full(n, np.nan)
     dnSig = np.full(n, np.nan)
 
+    high_vals = high.to_numpy(dtype="float64")
+    low_vals = low.to_numpy(dtype="float64")
+    close_vals = close.to_numpy(dtype="float64")
+    high_price_vals = highPrice.to_numpy(dtype="float64")
+    low_price_vals = lowPrice.to_numpy(dtype="float64")
+    highma_vals = highma.to_numpy(dtype="float64")
+    lowma_vals = lowma.to_numpy(dtype="float64")
+
     # Main calculation loop
     for i in range(n):
 
         # Previous candle values
-        prevLow = low.iloc[i - 1] if i > 0 else low.iloc[i]
-        prevHigh = high.iloc[i - 1] if i > 0 else high.iloc[i]
+        prevLow = low_vals[i - 1] if i > 0 else low_vals[i]
+        prevHigh = high_vals[i - 1] if i > 0 else high_vals[i]
 
         # First bar initialization
         if i == 0:
@@ -1495,29 +1538,29 @@ def calculate_updn(
             trend[i] = 0
             nextTrend[i] = 0
 
-            maxLowPrice[i] = low.iloc[i]
-            minHighPrice[i] = high.iloc[i]
+            maxLowPrice[i] = low_vals[i]
+            minHighPrice[i] = high_vals[i]
 
         elif nextTrend[i - 1] == 1:
 
             previousMaxLow = maxLowPrice[i - 1]
 
             if (
-                not np.isnan(highma.iloc[i])
-                and highma.iloc[i] < max(
-                    lowPrice.iloc[i], previousMaxLow
+                not np.isnan(highma_vals[i])
+                and highma_vals[i] < max(
+                    low_price_vals[i], previousMaxLow
                 )
-                and close.iloc[i] < prevLow
+                and close_vals[i] < prevLow
             ):
 
                 trend[i] = 1
                 nextTrend[i] = 0
 
                 maxLowPrice[i] = max(
-                    lowPrice.iloc[i], previousMaxLow
+                    low_price_vals[i], previousMaxLow
                 )
 
-                minHighPrice[i] = highPrice.iloc[i]
+                minHighPrice[i] = high_price_vals[i]
 
             else:
 
@@ -1525,7 +1568,7 @@ def calculate_updn(
                 nextTrend[i] = 1
 
                 maxLowPrice[i] = max(
-                    lowPrice.iloc[i], previousMaxLow
+                    low_price_vals[i], previousMaxLow
                 )
 
                 minHighPrice[i] = minHighPrice[i - 1]
@@ -1535,20 +1578,20 @@ def calculate_updn(
             previousMinHigh = minHighPrice[i - 1]
 
             if (
-                not np.isnan(lowma.iloc[i])
-                and lowma.iloc[i] > min(
-                    highPrice.iloc[i], previousMinHigh
+                not np.isnan(lowma_vals[i])
+                and lowma_vals[i] > min(
+                    high_price_vals[i], previousMinHigh
                 )
-                and close.iloc[i] > prevHigh
+                and close_vals[i] > prevHigh
             ):
 
                 trend[i] = 0
                 nextTrend[i] = 1
 
-                maxLowPrice[i] = lowPrice.iloc[i]
+                maxLowPrice[i] = low_price_vals[i]
 
                 minHighPrice[i] = min(
-                    highPrice.iloc[i], previousMinHigh
+                    high_price_vals[i], previousMinHigh
                 )
 
             else:
@@ -1559,7 +1602,7 @@ def calculate_updn(
                 maxLowPrice[i] = maxLowPrice[i - 1]
 
                 minHighPrice[i] = min(
-                    highPrice.iloc[i], previousMinHigh
+                    high_price_vals[i], previousMinHigh
                 )
 
         # Up / Down calculations
@@ -1678,6 +1721,13 @@ def calculate_pivot_trend(
     bullRaw = np.full(n, np.nan)
     bearRaw = np.full(n, np.nan)
 
+    high_vals = high.to_numpy(dtype="float64")
+    low_vals = low.to_numpy(dtype="float64")
+    close_vals = close.to_numpy(dtype="float64")
+    open_vals = open_price.to_numpy(dtype="float64")
+    pivot_high_vals = pivotHigh.to_numpy(dtype=bool)
+    pivot_low_vals = pivotLow.to_numpy(dtype=bool)
+
     for i in range(n):
 
         # Previous pivot levels (internal only — used for trend signals)
@@ -1685,21 +1735,21 @@ def calculate_pivot_trend(
         prev_support = latest_support
 
         # Update latest resistance / support from the current pivot
-        if pivotHigh.iloc[i]:
-            latest_resistance = high.iloc[i]
+        if pivot_high_vals[i]:
+            latest_resistance = high_vals[i]
 
-        if pivotLow.iloc[i]:
-            latest_support = low.iloc[i]
+        if pivot_low_vals[i]:
+            latest_support = low_vals[i]
 
         # Trend conditions use previous pivot levels
         bullish[i] = (
             not np.isnan(prev_resistance)
-            and close.iloc[i] > prev_resistance
+            and close_vals[i] > prev_resistance
         )
 
         bearish[i] = (
             not np.isnan(prev_support)
-            and close.iloc[i] < prev_support
+            and close_vals[i] < prev_support
         )
 
         # Persistent trend state
@@ -1732,25 +1782,25 @@ def calculate_pivot_trend(
 
         if i == 0:
             bullRaw[i] = max(
-                close.iloc[i], open_price.iloc[i]
+                close_vals[i], open_vals[i]
             )
 
             bearRaw[i] = min(
-                close.iloc[i], open_price.iloc[i]
+                close_vals[i], open_vals[i]
             )
 
         else:
             bullRaw[i] = max(
-                max(close.iloc[i], open_price.iloc[i]),
+                max(close_vals[i], open_vals[i]),
                 bullRaw[i - 1] - alpha * (
-                    bullRaw[i - 1] - close.iloc[i]
+                    bullRaw[i - 1] - close_vals[i]
                 )
             )
 
             bearRaw[i] = min(
-                min(close.iloc[i], open_price.iloc[i]),
+                min(close_vals[i], open_vals[i]),
                 bearRaw[i - 1] + alpha * (
-                    close.iloc[i] - bearRaw[i - 1]
+                    close_vals[i] - bearRaw[i - 1]
                 )
             )
 

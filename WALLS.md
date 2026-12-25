@@ -79,16 +79,16 @@ just moved is treated as unconfirmed and does not color the cell.
 ## MTF Signal
 
 The `MTF_Signal` column is computed by
-`gold_trading_signal(df_15m, df_1h, df_4h)` in `scripts/walls.py`:
+`gold_trading_signal(df_15m, df_4h)` in `scripts/walls.py`:
 
 - **BUY** — 4h close above EMA 200, 15m ADX > 20 and RSI > 55, and the
   latest 15m close breaks the prior 20-bar high.
 - **SELL** — 4h close below EMA 200, 15m ADX > 20 and RSI < 45, and the
   latest 15m close breaks the prior 20-bar low.
 
-`df_1h` is accepted for signature compatibility but not used.  The 15m frame
-computes `rsi` + `adx`, and the 4h frame computes `ema_200` (falling back to
-the daily EMA 200 when the 4h cache has fewer than ~200 bars).  Frames are
+The 15m frame computes `rsi` + `adx`, and the 4h frame computes `ema_200`
+(falling back to the daily EMA 200 when the 4h cache has fewer than ~200
+bars).  Frames are
 read from the shared Parquet cache and refreshed with `fetch_candles_smart()`
 when stale and a client is available.  `_get_gold_signal()` caches each
 ticker's result for 60 s; BUY cells are tinted green and SELL cells red.
@@ -99,7 +99,7 @@ same logic as the grid.
 
 ## Telegram alerts
 
-`_maybe_send_mtf_telegram_alerts()` runs on the same fragment. It is
+`maybe_send_mtf_alerts()` runs on the same fragment. It is
 throttled to one background scan every 5 minutes and evaluates two rule sets
 for every ticker in `ticker_list` (independent of Kronos):
 
