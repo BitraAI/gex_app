@@ -208,7 +208,7 @@ def render_tabs_frag():
     tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8, tab9, tab10, tab11 = st.tabs([
         "Market Structure", "Positioning", "Volatility", "Heatmaps",
         "Options Data", "Candlesticks", "Kronos", "Walls", "Trade Signals", "Unusual Trades",
-        "Live News"
+        "News"
     ])
     
     # Render each tab

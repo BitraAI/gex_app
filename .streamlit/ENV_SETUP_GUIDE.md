@@ -57,6 +57,8 @@ They work whether or not `config.toml` exists.
 |---|---|
 | `SCHWAB_CLIENT_ID` | `[schwab] client_id` |
 | `SCHWAB_CLIENT_SECRET` | `[schwab] client_secret` |
+| `GEX_TELEGRAM_BOT_TOKEN` | `[telegram] bot_token` |
+| `GEX_TELEGRAM_CHAT_ID` | `[telegram] chat_id` |
 | `GEX_SMTP_USER` | `[email] smtp_user` |
 | `GEX_SMTP_PASSWORD` | `[email] smtp_password` |
 

@@ -14,6 +14,7 @@ import time as _time_mod
 import streamlit as st
 from collections import deque
 import pandas as pd
+import requests
 from scripts._constants import (STREAM_SYMBOL_MAP, INDEX_QUOTE_MAP, TICKER_RETRY_COUNT,
                         FLOW_WATCHDOG_STALE_SECONDS,
                         ATM_SUBSCRIBE_BACKOFF_BASE, ATM_SUBSCRIBE_BACKOFF_RANGE)
@@ -22,6 +23,7 @@ from scripts.option_streaming_service import _find_flow_for_display, _normalize_
 from scripts.client import fetch_quotes
 from scripts.calculations import calculate_atm_strike, get_strike_spacing
 from scripts.charts import calculate_pivot_trend
+from scripts.telegram_alert import maybe_send_pivot_alert
 
 
 # Per-ticker analytics cache + event-driven trigger tracking
@@ -34,7 +36,86 @@ _strike_inc: dict[str, float] = {}       # known strike increment per ticker
 # 4h pivot signal cache
 _pivot_cache: dict[str, tuple[float, str | None]] = {}
 _PIVOT_REFRESH_SECS = 60.0
+_PIVOT_FETCH_THROTTLE_SECS = 300.0
+_PIVOT_MIN_4H_BARS = 20
+_PIVOT_SESSION_OPEN_MIN = 9 * 60 + 30
+_PIVOT_SESSION_CLOSE_MIN = 16 * 60
+_PIVOT_BUCKET_MIN = 240
+_pivot_last_fetch: dict[str, float] = {}
 
+
+def _aggregate_rth_4h(df: pd.DataFrame) -> pd.DataFrame:
+    """Aggregate the cached 30-minute bars into true RTH 4-hour bars.
+
+    Regular-hours bars are grouped from the 09:30 ET session open into
+    4-hour buckets (09:30-13:30 and the remaining 13:30-16:00 partial
+    bucket) per session.  Each bucket uses the first open, max high, min
+    low, last close and summed volume, timestamped at its ET bucket start
+    (UTC epoch ms) so it aligns with the rest of the candle cache.
+    """
+    required = ("open", "high", "low", "close")
+    if df.empty or "datetime" not in df.columns or any(c not in df.columns for c in required):
+        return pd.DataFrame()
+    try:
+        work = df.copy()
+        work["_dt"] = pd.to_datetime(work["datetime"], unit="ms", utc=True).dt.tz_convert("America/New_York")
+        mins = work["_dt"].dt.hour * 60 + work["_dt"].dt.minute
+        work = work.loc[(mins >= _PIVOT_SESSION_OPEN_MIN) & (mins < _PIVOT_SESSION_CLOSE_MIN)].copy()
+        if work.empty:
+            return pd.DataFrame()
+        work = work.sort_values("datetime")
+        work["_session"] = work["_dt"].dt.date
+        work["_bucket"] = (
+            work["_dt"].dt.hour * 60 + work["_dt"].dt.minute - _PIVOT_SESSION_OPEN_MIN
+        ) // _PIVOT_BUCKET_MIN
+        session_open = work["_dt"].dt.normalize() + pd.Timedelta(minutes=_PIVOT_SESSION_OPEN_MIN)
+        work["_bucket_start"] = session_open + pd.to_timedelta(
+            work["_bucket"] * _PIVOT_BUCKET_MIN, unit="m"
+        )
+        agg_dict = {
+            "datetime": ("_bucket_start", "first"),
+            "open": ("open", "first"),
+            "high": ("high", "max"),
+            "low": ("low", "min"),
+            "close": ("close", "last"),
+        }
+        if "volume" in work.columns:
+            agg_dict["volume"] = ("volume", "sum")
+        out = (
+            work.groupby(["_session", "_bucket"], sort=True)
+            .agg(**agg_dict)
+            .reset_index(drop=True)
+        )
+        if "volume" not in out.columns:
+            out["volume"] = 0
+        out["datetime"] = (
+            (out["datetime"].dt.tz_convert("UTC") - pd.Timestamp("1970-01-01", tz="UTC"))
+            // pd.Timedelta(milliseconds=1)
+        ).astype("int64")
+        return out[["open", "high", "low", "close", "volume", "datetime"]]
+    except Exception as exc:
+        logger.warning("Failed to aggregate RTH 4h bars: %s", exc)
+        return pd.DataFrame()
+
+
+def _pivot_candles_stale(df: pd.DataFrame, now: float) -> bool:
+    """True when the newest cached bar is older than one expected bar interval.
+
+    The 4h cache stores 30-minute Schwab bars (TIMEFRAMES["4h"] uses
+    EVERY_THIRTY_MINUTES), so derive the cadence from the frame itself and
+    refresh shortly after the next bar should have closed.
+    """
+    if df.empty or "datetime" not in df.columns:
+        return True
+    try:
+        ts = pd.to_datetime(df["datetime"], unit="ms", utc=True)
+        last = float(ts.iloc[-1].timestamp())
+        diffs = ts.diff().dt.total_seconds().dropna()
+        diffs = diffs[diffs > 0]
+        interval = float(diffs.median()) if not diffs.empty else 1800.0
+        return (now - last) > max(300.0, interval * 1.1)
+    except Exception:
+        return True
 
 def _data_symbol(ticker: str) -> str:
     """Symbol form used by the candle cache / Schwab price history."""
@@ -74,14 +155,21 @@ def _get_4h_pivot_signal(ticker: str, client=None) -> str | None:
     try:
         data_symbol = _data_symbol(ticker)
         df = _load_cached_candles(data_symbol, "4h")
-        if df.empty or len(df) < 60:
-            if client is not None:
-                try:
-                    from scripts.client import fetch_candles_smart
-                    from scripts.walls import run_async
-                    df = run_async(fetch_candles_smart(client, data_symbol, "4h"))
-                except Exception:
-                    pass
+        needs_data = df.empty or len(df) < 60
+        stale = needs_data or _pivot_candles_stale(df, now)
+        last_fetch = _pivot_last_fetch.get(display, 0.0)
+        if (
+            stale
+            and client is not None
+            and (needs_data or is_market_open())
+            and now - last_fetch >= _PIVOT_FETCH_THROTTLE_SECS
+        ):
+            _pivot_last_fetch[display] = now
+            try:
+                from scripts.client import fetch_candles_smart
+                df = run_async(fetch_candles_smart(client, data_symbol, "4h"))
+            except Exception as exc:
+                logger.warning("Pivot candle refresh failed for %s: %s", data_symbol, exc)
         if df.empty or len(df) < 60:
             _pivot_cache[display] = (now, None)
             return None
@@ -89,30 +177,29 @@ def _get_4h_pivot_signal(ticker: str, client=None) -> str | None:
             if col not in df.columns:
                 _pivot_cache[display] = (now, None)
                 return None
-        if "datetime" in df.columns:
-            try:
-                dt = pd.to_datetime(df["datetime"], unit="ms", utc=True).dt.tz_convert("America/New_York")
-                mask = (dt.dt.hour >= 9) & (dt.dt.hour < 16)
-                df = df.loc[mask].copy()
-            except Exception:
-                pass
-        df_calc = calculate_pivot_trend(df[["open", "high", "low", "close"]], pivotLength=2, length=50)
+        df = _aggregate_rth_4h(df)
+        if not df.empty:
+            dt = pd.to_datetime(df["datetime"], unit="ms", utc=True).dt.tz_convert("America/New_York")
+            mins = dt.dt.hour * 60 + dt.dt.minute
+            df = df.loc[
+                (mins >= _PIVOT_SESSION_OPEN_MIN) & (mins < _PIVOT_SESSION_CLOSE_MIN)
+            ].sort_values("datetime").reset_index(drop=True)
+        if df.empty or len(df) < _PIVOT_MIN_4H_BARS:
+            _pivot_cache[display] = (now, None)
+            return None
+        df_calc = calculate_pivot_trend(df[["open", "high", "low", "close"]], pivotLength=2)
         last_buy = bool(df_calc["buySignal"].iloc[-1])
         last_sell = bool(df_calc["sellSignal"].iloc[-1])
-        trend = int(df_calc["trend"].iloc[-1])
         if last_buy:
             signal = "BUY"
         elif last_sell:
             signal = "SELL"
-        elif trend == 1:
-            signal = "BULL"
-        elif trend == -1:
-            signal = "BEAR"
         else:
             signal = None
         _pivot_cache[display] = (now, signal)
         return signal
-    except Exception:
+    except Exception as exc:
+        logger.warning("Pivot signal failed for %s: %s", display, exc)
         _pivot_cache[display] = (now, None)
         return None
 
@@ -1079,7 +1166,14 @@ def render_atm_order_flow_grid():
             rows[-1]["OI + Vol Support"] = _ticker_ana.get("oi_vol_support")
             rows[-1]["OI + Vol Resistance"] = _ticker_ana.get("oi_vol_resistance")
             rows[-1]["Gamma Flip"] = _ticker_ana.get("gamma_flip")
-            rows[-1]["4h Pivot"] = _get_4h_pivot_signal(t, s.get("client"))
+            signal = _get_4h_pivot_signal(t, s.get("client"))
+            rows[-1]["Pivot Signal"] = signal
+            # Telegram alert on pivot signal change
+            try:
+                net_gex = _ticker_ana.get("net_gex")
+                maybe_send_pivot_alert(t_upper, signal, spot, put_wall_val, call_wall_val, net_gex)
+            except Exception as exc:
+                logger.warning("Telegram pivot alert failed for %s: %s", t_upper, exc)
 
     if not rows:
         st.info("No tickers tracked yet. Add tickers on the main GammaEx page first.")
@@ -1096,7 +1190,7 @@ def render_atm_order_flow_grid():
          r["GEX<br>Support"], r["GEX<br>Resistance"],
          r.get("Gamma Flip"),
          r.get("OI + Vol Support"), r.get("OI + Vol Resistance"),
-         r.get("4h Pivot"),
+         r.get("Pivot Signal"),
          r.get("Spot"), r.get("_put_wall"), r.get("_call_wall"),
          tuple(sorted((_wall_stability.get(r["Ticker"]) or {}).items())))
         for r in rows
@@ -1157,10 +1251,10 @@ def render_atm_order_flow_grid():
         return ""
 
     def _pivot_colorer(r):
-        signal = r.get("4h Pivot")
-        if signal in ("BUY", "BULL"):
+        signal = r.get("Pivot Signal")
+        if signal == "BUY":
             return "background-color:#90EE90;"
-        if signal in ("SELL", "BEAR"):
+        if signal == "SELL":
             return "background-color:#FFB6C1;"
         return ""
 
@@ -1173,8 +1267,8 @@ def render_atm_order_flow_grid():
         ("Gamma Flip", "right", lambda v: f"${v:,.2f}" if v is not None else "", None, None, None),
         ("OI + Vol Support", "right", lambda v: f"${v:,.2f}" if v is not None else "", None, None, None),
         ("OI + Vol Resistance", "right", lambda v: f"${v:,.2f}" if v is not None else "", None, None, None),
-        ("4h Pivot", "center", lambda v: v or "", _pivot_colorer, None,
-         "4h bar Pivot Signal from Pivot Signals indicator (regular hours)"),
+        ("Pivot Signal", "center", lambda v: v or "", _pivot_colorer, None,
+         "Regular-hours 4h Pivot Signal from Pivot Signals indicator (30m bars aggregated to 4h)"),
     ]
 
     thead = ""

@@ -8,6 +8,8 @@ Read-only tools over stdio transport:
                           pin, IV skew, SSVI surface (same pipeline as the app)
   - get_candles         — OHLCV bars from the Schwab price-history API
   - get_positions       — account balances and open positions (read-only)
+  - get_company_facts   — SEC quarterly financials and latest filings
+  - get_insider_filings — recent SEC Form 4 insider filings with transactions
 
 Transport selection (default: stdio):
   python main.py                        — stdio (OpenCode, CLI agents)

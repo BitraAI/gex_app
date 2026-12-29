@@ -22,7 +22,7 @@
 - **ADX indicator** on the Candlesticks tab: 14-period Average Directional Index computed from high/low/close, rendered in the oscillator pane with a dashed 25 trend-strength threshold.
 - **Trend Reversal indicator** on the Candlesticks tab: ThinkScript UpDn indicator (`calculate_updn`, amplitude 3) with a green/red trend-colored line and up/down arrow markers at confirmed reversal signals (`upSig`/`dnSig`).
 - **Pivot Signals indicator** on the Candlesticks tab: bull/bear WMA envelopes with rising/falling color coding and Buy/Sell arrow markers at pivot breakouts (`calculate_pivot_trend`, `pivotLength=2`, `length=50`).
-- **4h Bar Pivot Signal column** in Walls tab: Regular-hours 4h bar Pivot Signal using `calculate_pivot_trend` (pivotLength=2, length=50) with RTH filtering (09:30-16:00 ET), cached 60 s, colored BUY/BULL green and SELL/BEAR red.
+- **Pivot Signal column** in Walls tab: true regular-hours 4h bars aggregated from 30m candles anchored at 09:30 ET, evaluated with `calculate_pivot_trend` (pivotLength=2). Shows BUY (green) / SELL (red) on transition bars only; cached 60 s with stale-cache REST refresh (5-minute throttle during market hours).
 
 ### Changed
 - **Liquidity Flow** threshold now dynamic: `max(25, 3% of avg book depth)` instead of static 25 contracts

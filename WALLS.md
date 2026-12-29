@@ -46,7 +46,7 @@ The grid renders **nine** visible columns, in this order:
 | **Gamma Flip** | REST chain, GEX | Strike where net dealer gamma flips sign. |
 | **OI + Vol Support** | REST chain (full recompute, ~300 s) | Highest-scoring **PUT-side** strike below spot: `Score(K) = OI_put(K) × 0.60 + Volume_put(K) × 0.40`, summed across the nearest 4 active expirations. |
 | **OI + Vol Resistance** | REST chain (full recompute, ~300 s) | Same composite on the **CALL side** above spot (`oi_vol_resistance`). |
-| **4h Pivot** | 4h candles (Parquet cache / Schwab REST) | Regular-hours 4h bar Pivot Signal from `scripts.charts.calculate_pivot_trend` (pivotLength=2, length=50). Values: BUY/BULL (green), SELL/BEAR (red). Computed on RTH-filtered 4h bars and cached for 60 s. |
+| **Pivot Signal** | 4h bars aggregated from 30m candles (Parquet cache / Schwab REST) | True regular-hours 4h bars aggregated from cached 30m bars, anchored at the 09:30 ET open (09:30–13:30 and 13:30–16:00 buckets). Pivot Signal from `scripts.charts.calculate_pivot_trend` (pivotLength=2). Values: BUY (green), SELL (red) only on transition bars (`buySignal`/`sellSignal`), blank otherwise. Cached 60 s; stale caches refresh from REST with a 5-minute throttle during market hours. |
 
 Support and Resistance both come from `_find_wall(strikes, spot, side)` in
 `scripts/analytics.py`. Walls are computed from the nearest 4 active

@@ -4,9 +4,12 @@ Read-only [Model Context Protocol](https://modelcontextprotocol.io) server that
 exposes the repo's market-data and Schwab-account capabilities as tools for AI
 agents (configured in the project at `.//opencode.json` as **`gex-app`**).
 
-All data comes directly from the **Schwab Trader API** via the official
-`schwab-py` SDK; all analytics are computed locally with the exact same
-pipeline the Streamlit app uses (`client.py` → `calculations.py` →
+All market and account data comes directly from the **Schwab Trader API** via
+the official `schwab-py` SDK. Company fundamentals and insider filings come from
+the SEC's public XBRL/submissions APIs and raw Form 4 ownership XML; House Clerk
+financial disclosures (FD) and periodic transaction reports (PTR) are read by
+the standalone `tools/ptr.py` CLI. All analytics are computed locally with the
+exact same pipeline the Streamlit app uses (`client.py` → `calculations.py` →
 `analytics.py`). The MCP layer is purely an exposure/adapter layer.
 All data tools are **READ-ONLY**. The only trading tools are the equity
 order tools (`place_buy_order`, `place_sell_order`, `cancel_order`,
@@ -35,6 +38,8 @@ explicit approval (OpenCode also prompts on catalog-path calls) → only a
 | `get_market_hours` | `market="EQUITY"`, `date="YYYY-MM-DD"` (optional; today default) | Session windows (pre/regular/post, ET) per product for one market; `isOpen:false` on holidays. Markets: EQUITY, OPTION, BOND, FOREX (no INDEX in the SDK) | Direct `get_market_hours` |
 | `get_movers` | `index="$SPX"` | Top movers from Schwab's screen: symbol, name, last, net change, **% change (normalized from the API's fraction)**, volume, market volume share, trades. Only populates during regular hours; screen weights market share, not raw % move. Aliases accepted (`SPX` → `$SPX`) | Direct `get_movers` |
 | `get_transactions` | `days=30` (1..60, API hard limit), `account_last4` (optional) | Per-transaction date, type, description, net amount (+ = credit), status, settlement, instrument legs; plus window and net cash change summary | Direct `get_transactions` |
+| `get_company_facts` | `symbol`, `quarters=8` (1..20), `filings=10` (1..50), `include_insider=false` | Quarterly income statement (latest N quarters, with raw and formatted values), plain-English latest-quarter changes, and latest SEC filings with links; insider forms 3/4/5/144 hidden unless `include_insider=true` | SEC `companyfacts` + `submissions` JSON APIs |
+| `get_insider_filings` | `symbol`, `limit=10` (1..50), `days=90` (0 = no cutoff), `include_amendments=true` | Recent SEC Form 4 filings with filing/XML links, reporting owners (officer/director/10% owner + title), Rule 10b5-1 flag, parsed non-derivative and derivative transactions (code, shares, price, acquired/disposed, ownership after), and footnotes | SEC `submissions` JSON API + raw Form 4 ownership XML |
 
 Conventions:
 
@@ -46,6 +51,16 @@ Conventions:
 - **Movers schema quirks are normalized inside `get_movers`**: the raw
   response's `screeners` list *is* the mover list, and `netPercentChange`
   arrives as a fraction — rows are returned with percent values.
+- **Company fundamentals come from SEC XBRL, not Schwab**: `get_company_facts`
+  maps the ticker to its CIK via `company_tickers.json`, reads
+  `data.sec.gov/api/xbrl/companyfacts/CIK##########.json`, derives missing Q4
+  quarters from annual minus 9-month YTD (using a time-weighted formula for
+  weighted-average share counts), and reads filing metadata from
+  `data.sec.gov/submissions/CIK##########.json`.
+- **Insider filings come from SEC EDGAR**: `get_insider_filings` maps the ticker
+  to its CIK, finds recent Form 4 and Form 4/A filings in the submissions feed,
+  fetches each raw ownership XML document, and returns parsed reporter details,
+  transactions, and footnotes.
 - **Order tools are deliberately constrained**: equity only, MARKET/LIMIT
   only, DAY/GTC only, NORMAL session only, max quantity 10,000, and the
   three-step code gate described above. The `confirmation_code` is the first
@@ -79,6 +94,8 @@ with the code-gated confirm flow — a real user approval at every step.
 | "Check if the markets are open" | `get_market_hours` | Session windows (pre/regular/post, ET) for EQUITY/OPTION/BOND/FOREX; also answers "when does Monday open?" for any date |
 | "What are today's market movers in the $SPX" | `get_movers` | Normalized ≤10 rows (symbol, name, last, % change, volume share); aliases like `SPX` work; only populates during regular hours |
 | "Get my transactions from the last 30 days" | `get_transactions` | Sorted rows + net-cash-change summary; window capped at 60 days by the API |
+| "Show Apple's quarterly income statement and latest SEC filings" | `get_company_facts` | Latest quarters, plain-English changes vs prior quarter/year-earlier, and latest SEC filings with links |
+| "What insider Form 4 filings did Apple have recently?" | `get_insider_filings` | Recent Form 4/4-A filings with reporting owners, parsed transactions, prices, shares, 10b5-1 plan flag, and links |
 | "Buy 1 share XLE at $35" | `place_buy_order` | Code-gated: preview shows exact spec + notional + `confirmation_code`, agent asks the user, execute only with `confirm=true` + that code; returns order id + live status |
 | "Sell my 3 shares of AAPL at $50" | `place_sell_order` | Sells LONG shares only (short-selling rejected); same code-gated preview → user approval → confirm flow; MARKET or LIMIT |
 | "Replace my XLE order at $30 instead" | `replace_order` | Same code gate; changes only the passed params (new order id issued); rejects orders in terminal states and multi-leg orders |
@@ -112,7 +129,10 @@ schwab_mcp/
     ├── orders.py        # place_buy_order / place_sell_order / cancel_order / replace_order
     ├── market_hours.py  # get_market_hours
     ├── movers.py        # get_movers
-    └── transactions.py  # get_transactions
+    ├── transactions.py  # get_transactions
+    ├── company_facts.py # get_company_facts + CLI (SEC quarterly financials + filings)
+    ├── insider_filings.py # get_insider_filings + CLI (SEC Form 4 insider transactions)
+    └── ptr.py           # CLI-only House Clerk FD/PTR disclosure reader
 ```
 
 `core.py` contains everything the tools share:
@@ -157,6 +177,31 @@ which cwd the server starts in.
 Rules of thumb: wrap existing repo fetchers rather than calling the Schwab API
 inline; always take the semaphore per API call; catch everything and return
 `_err(...)`; keep tool logic independent of `st.session_state`.
+
+---
+
+## Standalone CLI utilities
+
+These live in `schwab_mcp/tools/` and can be run directly without starting the
+MCP server:
+
+```bash
+# SEC quarterly income statement, latest-quarter changes, and SEC filings
+python schwab_mcp/tools/company_facts.py AAPL --quarters 8 --filings 10
+
+# Recent SEC Form 4/4-A insider filings with parsed transactions
+python schwab_mcp/tools/insider_filings.py AAPL --limit 10 --days 90
+
+# House Clerk financial disclosures and periodic transaction reports
+python schwab_mcp/tools/ptr.py index --member pelosi --type PTR
+python schwab_mcp/tools/ptr.py index --member pelosi --type FD
+python schwab_mcp/tools/ptr.py new --member pelosi --read
+python schwab_mcp/tools/ptr.py fetch 20035143 --type PTR
+python schwab_mcp/tools/ptr.py parse ptr.txt --filed 2026-08-21
+```
+
+`ptr.py` is standard-library only and writes downloaded PDFs and state to the
+paths passed via `--pdf-dir` and `--state` (defaults under `trader/state/`).
 
 ---
 
@@ -323,3 +368,7 @@ Logs are written to `/tmp/gex_mcp.log` when started via `nohup`.
   Movers-style lists only populate during regular hours.
 - **History limits**: transaction history goes back 60 days max
   (`get_transactions`); candle history depends on timeframe.
+- **SEC filings pacing**: `get_insider_filings` fetches raw Form 4 XML one
+  filing at a time with a short delay to stay inside SEC request limits. SEC
+  responses also depend on a valid `User-Agent`; the tool sends one on every
+  request.

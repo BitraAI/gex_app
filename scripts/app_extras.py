@@ -1,4 +1,4 @@
-"""Unusual-trades scanner + Live News tab extracted verbatim from app.py, then
+"""Unusual-trades scanner + News tab extracted verbatim from app.py, then
 upgraded: last-price side inference, parallel cached scanning, auto-refresh
 with since-last-scan tracking, earnings/roll flags, and a live ATM
 print/sweep feed from the option stream."""
@@ -34,7 +34,7 @@ _UW_LIVE_WINDOW = 300.0          # live print feed window (5 min, matching
 
 @st.fragment(run_every=60)
 def render_news_frag():
-    """Render the Live News tab — headlines from Yahoo Finance RSS for
+    """Render the News tab — headlines from Yahoo Finance RSS for
     all tracked tickers.  The fragment auto-refreshes every 60 s to pick
     up newly polled articles."""
     s = st.session_state

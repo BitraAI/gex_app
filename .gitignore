@@ -9,6 +9,7 @@
 .streamlit/env.local
 .venv
 .ruff_cache/
+uv.lock
 candles/
 schwab_mcp/__pycache__/
 scripts/__pycache__/
